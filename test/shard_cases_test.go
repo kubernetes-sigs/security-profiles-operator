@@ -72,8 +72,7 @@ var testCaseCosts = map[string]testCaseCost{
 	reDeployDescription:                               {28 * time.Second, needsSeccomp},
 	"Log Enricher":                                    {62 * time.Second, needsLogEnricher},
 	"Log Enricher (BPF Source)": {
-		defaultTestCaseDuration,
-		needsBpfLogEnricher,
+		46 * time.Second, needsBpfLogEnricher,
 	},
 	"JSON Enricher":                    {60 * time.Second, needsJSONEnricher},
 	"JSON Enricher: exec of a command": {45 * time.Second, needsJSONEnricher},
