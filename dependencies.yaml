@@ -655,7 +655,7 @@ dependencies:
       match: "# crun arm64"
 
   - name: runc
-    version: v1.5.3
+    version: v1.6.0
     upstream:
       flavour: github
       url: opencontainers/runc
@@ -664,20 +664,18 @@ dependencies:
       match: "name: runc"
     - path: doc/profiles.md
       match: "baseProfileName: runc-"
-    - path: doc/profiles.md
-      match: "base/runc:"
     - path: hack/ci/kubernix-overlay.nix
       match: "runcVersion ="
 
   # Must be bumped together with runc above, see crun-nix-sha256-* above.
   - name: runc-nix-sha256-amd64
-    version: sha256-UNzAslfXJP4H84UsLdpSNAIj8DgifHVyZE7shwdBIj4=
+    version: sha256-hNqIYiu/ptzM9SJi71LoGEf/WDEZC+cf3H2xNYvRmaQ=
     refPaths:
     - path: hack/ci/kubernix-overlay.nix
       match: "# runc amd64"
 
   - name: runc-nix-sha256-arm64
-    version: sha256-B7Uq7pI8xDLDj+T7aAmgj8ZHGZTv7WUK82NTUFiKIL4=
+    version: sha256-YE8I4Pq9Y6WIUyEM7kjx7dFqp5u+8VoafY8H+fT+L3I=
     refPaths:
     - path: hack/ci/kubernix-overlay.nix
       match: "# runc arm64"
@@ -743,7 +741,7 @@ dependencies:
 
   # The cosign of the staging and of the release signing in the workflows.
   - name: cosign for staging signing
-    version: v3.1.4
+    version: v3.1.6
     upstream:
       flavour: github
       url: sigstore/cosign
@@ -757,7 +755,7 @@ dependencies:
 
   # Must be bumped together with cosign for staging signing above.
   - name: cosign-sha256-linux-amd64
-    version: 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
+    version: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
     refPaths:
     - path: hack/lib/common.sh
       match: "^COSIGN_SHA256="

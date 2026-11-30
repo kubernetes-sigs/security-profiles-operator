@@ -20,7 +20,7 @@
 final: prev:
 let
   crunVersion = "1.31";
-  runcVersion = "v1.5.3";
+  runcVersion = "v1.6.0";
 
   arch =
     {
@@ -64,8 +64,8 @@ in
     release "runc" runcVersion
       "https://github.com/opencontainers/runc/releases/download/${runcVersion}/runc.${arch}"
       {
-        amd64 = "sha256-UNzAslfXJP4H84UsLdpSNAIj8DgifHVyZE7shwdBIj4="; # runc amd64
-        arm64 = "sha256-B7Uq7pI8xDLDj+T7aAmgj8ZHGZTv7WUK82NTUFiKIL4="; # runc arm64
+        amd64 = "sha256-hNqIYiu/ptzM9SJi71LoGEf/WDEZC+cf3H2xNYvRmaQ="; # runc amd64
+        arm64 = "sha256-YE8I4Pq9Y6WIUyEM7kjx7dFqp5u+8VoafY8H+fT+L3I="; # runc arm64
       };
 
   # podman does not run the cluster workloads, so it keeps the runtimes it was

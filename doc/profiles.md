@@ -156,7 +156,7 @@ metadata:
   name: profile1
 spec:
   defaultAction: SCMP_ACT_ERRNO
-  baseProfileName: runc-v1.5.3
+  baseProfileName: runc-v1.6.0
   syscalls:
     - action: SCMP_ACT_ALLOW
       names:
@@ -196,12 +196,13 @@ metadata:
   name: profile1
 spec:
   defaultAction: SCMP_ACT_ERRNO
-  baseProfileName: oci://registry.k8s.io/security-profiles-operator/base/runc:v1.5.3
+  baseProfileName: oci://registry.k8s.io/security-profiles-operator/base/runc:<version>
 ```
 
-The resulting profile `profile1` then contains all syscalls of the remote
-`runc` profile. A base profile can also be referenced by its digest, like
-`oci://registry.k8s.io/security-profiles-operator/base/runc@sha256:380…`. The
+`<version>` is one of the published versions listed below. The resulting
+profile `profile1` then contains all syscalls of the remote `runc` profile. A
+base profile can also be referenced by its digest, like
+`oci://registry.k8s.io/security-profiles-operator/base/runc@sha256:<digest>`. The
 artifacts have to be signed with [sigstore (cosign)](https://github.com/sigstore/cosign),
 otherwise the operator rejects them, see
 [Verify the signatures of OCI base profiles](#verify-the-signatures-of-oci-base-profiles).
