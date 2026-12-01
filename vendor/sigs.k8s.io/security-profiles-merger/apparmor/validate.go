@@ -21,207 +21,150 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"sigs.k8s.io/security-profiles-merger/internal/merge"
 	"sigs.k8s.io/security-profiles-merger/spm"
 )
 
 var (
-	// ErrDuplicatePath is returned when a path appears in more than one
-	// filesystem rule category of a profile, however each is spelled. Every
-	// validator reports it, and so does a merge.
-	ErrDuplicatePath = errors.New("duplicate path across filesystem categories")
+	// ErrDuplicatePathAcrossCategories is returned by every validator and
+	// merge when a path is in two filesystem categories, however each is
+	// spelled.
+	ErrDuplicatePathAcrossCategories = errors.New(
+		"duplicate path across filesystem categories",
+	)
 
-	// ErrDuplicatePathInCategory is returned by the validators when a path
-	// appears more than once within one filesystem rule category. The merge
-	// folds such duplicates instead.
-	ErrDuplicatePathInCategory = errors.New("duplicate path within category")
+	// ErrDuplicatePathInList is returned by the validators when a path
+	// appears twice within one list, a filesystem category,
+	// AllowedExecutables or AllowedLibraries, which a merge folds.
+	ErrDuplicatePathInList = errors.New("duplicate path within list")
 
-	// ErrDuplicateCapability is returned by the validators when a
-	// capability appears more than once in AllowedCapabilities, compared
-	// case-insensitively. The merge folds such duplicates instead.
+	// ErrDuplicateCapability is returned by the validators when a name is
+	// listed twice, ignoring ASCII case, which a merge folds.
 	ErrDuplicateCapability = errors.New("duplicate capability")
 
-	// ErrUnknownCapability is returned by ValidateStrict when a profile
-	// contains a capability name not in the known set of Linux
-	// capabilities.
+	// ErrUnknownCapability is returned by ValidateStrict when a capability
+	// name is not one of the Linux capabilities this package knows.
 	ErrUnknownCapability = errors.New("unknown capability")
 
-	// ErrEmptyPath is returned when a path rule contains an empty string.
+	// ErrEmptyPath is returned by every validator, merge and QuotePath when
+	// a path is empty.
 	ErrEmptyPath = spm.ErrEmptyPath
 
-	// ErrEmptyCapability is returned when a capability entry is an empty
-	// string. Every validator reports it, and so does a merge.
+	// ErrEmptyCapability is returned by every validator and merge when a
+	// capability name is empty.
 	ErrEmptyCapability = errors.New("empty capability")
 
-	// ErrDuplicateExecutablePath is returned by ValidateStrict when the
-	// same path appears more than once in AllowedExecutables or
-	// AllowedLibraries.
-	ErrDuplicateExecutablePath = errors.New("duplicate executable path")
-
-	// ErrGlobTooComplex is returned by ValidateStrict and ValidateArtifact
-	// when a glob pattern exceeds the matcher's limits (100 alternatives in
-	// total, or a compiled regex too large) and therefore never matches
-	// anything: intersection would silently drop it.
+	// ErrGlobTooComplex is returned by ValidateArtifact, ValidateStrict and
+	// ValidateBaseline when a pattern is past the matcher's limits and so
+	// never matches.
 	ErrGlobTooComplex = errors.New("glob pattern exceeds size or alternative limits")
 
-	// ErrInvalidGlob is returned by ValidateStrict and ValidateArtifact when
-	// a path is a pattern apparmor_parser rejects, such as an unclosed "{"
-	// or "[", a "}" or "]" without its opening counterpart, an alternation
-	// without a comma, alternations nested 50 deep, a malformed character
-	// class, or a trailing backslash. It is also returned for the character
-	// class forms the parser accepts but translates into something other
-	// than what they say: "*" or "?" inside a class, an escaped "," inside a
-	// class, and "[]" or "[^]". The merge functions treat such a pattern as
-	// matching nothing.
+	// ErrInvalidGlob is returned by ValidateArtifact, ValidateStrict and
+	// ValidateBaseline when apparmor_parser rejects a pattern or loads it as
+	// something else (see the Paths the validators reject section), and by
+	// QuotePath, together with ErrUnquotablePath, for such a pattern the
+	// merge reads as matching nothing.
 	ErrInvalidGlob = errors.New("invalid AppArmor path pattern")
 
-	// ErrPathTooLong is returned by every validator and by a merge when a
-	// path is longer than MaxPathLen, the longest pattern the matcher
-	// accepts and longer than any Linux path. The length is checked before
-	// any other path check, so an oversized path costs no further work;
-	// only the size limits of ValidateArtifact and ValidateStrict come
-	// first.
+	// ErrPathTooLong is returned by every validator and merge when a path is
+	// longer than MaxPathLen; [spm.ErrPathTooLong] says what is checked
+	// before it.
 	ErrPathTooLong = spm.ErrPathTooLong
 
-	// ErrDotComponent is returned by ValidateStrict and ValidateArtifact
-	// when a path has a literal "." or ".." component. The kernel hands
-	// AppArmor canonical paths, so such a rule matches nothing; the merge
-	// functions keep it as written rather than resolving it.
-	ErrDotComponent = errors.New(`path contains a "." or ".." component`)
+	// ErrDotComponent is spm.ErrDotComponent, returned by ValidateArtifact,
+	// ValidateStrict and ValidateBaseline when a path has a "." or ".."
+	// component, which matches nothing.
+	ErrDotComponent = spm.ErrDotComponent
 
-	// ErrUnsupportedVariable is returned when a path references an AppArmor
-	// variable such as @{HOME}. Variables are expanded by the AppArmor
-	// parser from definitions this package does not have, so it cannot tell
-	// which files such a path covers and would match it as a literal "@"
-	// followed by an alternation. The parser resolves escapes before it
-	// expands variables, so `\x40{HOME}` is reported as well.
+	// ErrUnsupportedVariable is returned by every validator and merge when a
+	// path references an AppArmor variable such as @{HOME} (see the Paths
+	// the validators reject section).
 	ErrUnsupportedVariable = errors.New("AppArmor variables are not supported")
 
-	// ErrRelativePath is returned by ValidateStrict and ValidateArtifact
-	// when a path does not start with "/". AppArmor file rules must use
-	// absolute paths.
+	// ErrRelativePath is returned by every validator, merge and QuotePath
+	// when a path does not start with a raw "/" (`\x2f` does not count).
 	ErrRelativePath = spm.ErrRelativePath
 
-	// ErrUnquotablePath is returned by ValidateStrict and ValidateArtifact
-	// when a path holds a character apparmor_parser's lexer does not accept
-	// unescaped in a file rule: a space, a tab, a carriage return, a
-	// newline, a double quote, an exclamation mark, or a comma that does not
-	// continue the path. Each has an escaped form the parser accepts and
-	// this package resolves, so `/tmp/a\ b` names the file "/tmp/a b"
-	// while "/tmp/a b" does not load at all. Beyond not loading, such a path
-	// is how an artifact smuggles rules into a consumer that writes
-	// its paths into a profile file: a newline ends the rule the consumer
-	// renders and starts one the profile author chose. A backslash the
-	// lexer does not read as an escape is reported too: one after a comma,
-	// as in `/a,\ b`, where the space ends the path all the same, and one
-	// that ends the path, which escapes the space rendered after it.
+	// ErrUnquotablePath is returned by ValidateArtifact, ValidateStrict,
+	// ValidateBaseline and QuotePath, not Validate, when a path holds a
+	// character a rule cannot hold unescaped or that does not print (see
+	// the Paths the validators reject section). QuotePath also returns it,
+	// together with ErrInvalidGlob, for a pattern the merge reads as
+	// matching nothing, which no spelling renders, whatever characters it
+	// holds.
 	ErrUnquotablePath = errors.New("path contains a character that must be escaped")
 
-	// ErrNulInPath is returned by ValidateStrict and ValidateArtifact when a
-	// path holds a NUL byte or an escape sequence denoting one, such as
-	// "\000". apparmor_parser resolves the escape and loads the rule, but
-	// the kernel never hands AppArmor a name holding a NUL, so the rule
-	// matches nothing and vanishes from an intersection, like a path with a
-	// "." component (ErrDotComponent) or a pattern past the matcher's limits
-	// (ErrGlobTooComplex).
-	ErrNulInPath = errors.New("path contains a NUL byte")
+	// ErrNulInPath is spm.ErrNulInPath, returned by ValidateArtifact,
+	// ValidateStrict and ValidateBaseline when a path holds a NUL byte or an
+	// escape denoting one.
+	ErrNulInPath = spm.ErrNulInPath
 
-	// ErrInvalidCapabilityName is returned by ValidateArtifact and
-	// ValidateStrict when a capability name holds a character that cannot
-	// spell one. A capability is a word of letters, digits and "_", so a
-	// name holding anything else does not load, and, like a path, is how an
-	// artifact smuggles rules into a consumer that renders it.
-	//
-	// ValidateArtifact checks the spelling but not the name: a name this
-	// package does not know may be one a newer kernel does. ValidateStrict
-	// checks both, and reports an unknown name as ErrUnknownCapability.
+	// ErrInvalidCapabilityName is returned by ValidateArtifact,
+	// ValidateStrict and ValidateBaseline when a capability name is not a
+	// word of letters, digits and "_", or starts with "cap_" in any case.
 	ErrInvalidCapabilityName = errors.New("invalid capability name")
 
 	// ErrTooManyPaths is returned by ValidateArtifact and ValidateStrict
 	// when a profile holds more than MaxArtifactPaths paths.
-	ErrTooManyPaths = errors.New("too many paths")
+	ErrTooManyPaths = merge.LimitError("too many paths")
 
 	// ErrTooManyPatternBytes is returned by ValidateArtifact and
-	// ValidateStrict when the glob patterns of a profile are longer than
-	// MaxArtifactPatternBytes in total.
-	ErrTooManyPatternBytes = errors.New("glob patterns too long in total")
+	// ValidateStrict when the glob patterns of a profile, the paths
+	// IsGlobPattern reports, are longer than MaxArtifactPatternBytes in
+	// total.
+	ErrTooManyPatternBytes = merge.LimitError("glob patterns too long in total")
 
 	// ErrTooManyCapabilities is returned by ValidateArtifact and
-	// ValidateStrict when a profile holds more than
-	// MaxArtifactCapabilities capability names.
-	ErrTooManyCapabilities = errors.New("too many capabilities")
+	// ValidateStrict when a profile holds more than MaxArtifactCapabilities.
+	ErrTooManyCapabilities = merge.LimitError("too many capabilities")
 )
 
-// MaxPathLen is the longest path this package accepts, in bytes, which is
-// also the longest pattern the matcher compiles. It is the limit the
-// landlock package applies to its rule paths.
+// MaxPathLen is the longest path, in bytes, this package accepts and the
+// matcher compiles: PATH_MAX less its terminating NUL, the bound the
+// landlock package applies as well.
 const MaxPathLen = spm.MaxPathLen
 
-// MaxArtifactPaths bounds how many paths a profile accepted by
-// ValidateArtifact or ValidateStrict may hold, counted over every path list
-// of the profile. Profiles of the size KEP-6061 recommends runtimes accept
-// name a few dozen.
-//
-// A merge matches the literal paths of one profile against the patterns of
-// the other, which costs one comparison per pair, so the work grows with the
-// product of the two counts rather than with their sum. Intersect and Union
-// bound that work themselves and fall back to a conservative result past
-// their budget, so no profile can hold a runtime in a merge; this cap
-// rejects an over-large profile up front instead, where the reason can still
-// be reported. It keeps an accepted profile inside the merge's pair budget
-// when it is merged with another profile of this size, and inside its work
-// budget, which weighs a comparison by the lengths of the pattern and the
-// name, when its paths are a few dozen bytes long and it is merged with a
-// baseline of a few kilobytes of paths.
+// MaxArtifactPaths bounds how many paths, counted over every path list, a
+// profile accepted by ValidateArtifact or ValidateStrict may hold. It keeps
+// an accepted profile inside the pair budget against another of this size,
+// and inside the work budget for paths a few dozen bytes long against a
+// baseline of a few kilobytes of paths (see the Cost bounds section).
 const MaxArtifactPaths = 1024
 
-// MaxArtifactPatternBytes bounds the total length of the glob patterns of a
-// profile accepted by ValidateArtifact or ValidateStrict. Only paths holding
-// pattern syntax count: a literal path is matched by comparison, while a
-// pattern is compiled into a program first.
-//
-// A compiled pattern is cached, since the merge matches the same pattern
-// against many names and validation reads it again. The cache is bounded,
-// as anything holding data from a profile must be, so a profile whose
-// patterns do not fit it is recompiled instead of reused: a profile of a
-// thousand four-kilobyte patterns spent 38 seconds in ValidateArtifact and
-// 14 in a merge against a four-rule baseline, none of it in matching. The
-// byte bound admits two profiles of this size at once and leaves room for a
-// baseline. The cache also holds at most 1024 patterns, as many as
-// MaxArtifactPaths admits, so a profile a runtime accepts is compiled once
-// unless it and the profiles merged with it spell more patterns than that
-// together; past it a quarter of the cache is evicted, and an evicted
-// pattern is compiled again when it is next used.
-//
-// Profiles of the size KEP-6061 recommends runtimes accept spell a few
-// patterns of a few dozen bytes each.
+// MaxArtifactPatternBytes bounds the total length of the glob patterns, the
+// paths IsGlobPattern reports as patterns, of a profile accepted by
+// ValidateArtifact or ValidateStrict. A literal path that escapes a
+// character, such as `/home/user/My\ Documents`, counts nothing, as the
+// merge compiles nothing for it. A merge's compile budget is sized from it
+// (see the Cost bounds section).
 const MaxArtifactPatternBytes = 64 << 10
 
 // MaxArtifactCapabilities bounds how many capability names a profile
-// accepted by ValidateArtifact or ValidateStrict may hold. A name need not
-// be one this package knows, since a newer kernel may know it, so nothing
-// else bounds the list: a profile naming a hundred thousand of them is
-// merged in milliseconds but reported in megabytes, and every other section
-// of an artifact is bounded. Linux has some forty capabilities.
+// accepted by ValidateArtifact or ValidateStrict may hold. Linux has some
+// forty capabilities.
 const MaxArtifactCapabilities = 512
 
-// asciiUpper upper-cases the ASCII letters of a name and leaves every other
-// byte as it is. strings.ToUpper folds by Unicode rules, where U+017F and
-// U+0131 upper-case into "S" and "I", so a capability spelled with one of
-// them would compare equal to a real capability name, pass ValidateStrict as
-// a known one, and be merged into the real one. A capability name is a word
-// of ASCII characters (see ErrInvalidCapabilityName), so nothing a profile
-// can spell needs the Unicode rules.
-func asciiUpper(name string) string {
+// asciiLower lower-cases the ASCII letters of a name and leaves every other
+// byte as it is. It is the canonical form of a capability name, the one
+// apparmor_parser accepts. strings.ToLower folds by Unicode rules, and
+// comparing by those would let a name spelled with U+017F or U+0131, which
+// strings.ToUpper turns into "S" and "I", or U+212A, which strings.ToLower
+// turns into "k", compare equal to a real capability name, pass
+// ValidateStrict as a known one, and be merged into the real one. A
+// capability name is a word of ASCII characters (see
+// ErrInvalidCapabilityName), so nothing a profile can spell needs the
+// Unicode rules.
+func asciiLower(name string) string {
 	var builder strings.Builder
 
 	builder.Grow(len(name))
 
 	for idx := range len(name) {
 		char := name[idx]
-		if char >= 'a' && char <= 'z' {
-			char -= 'a' - 'A'
+		if char >= 'A' && char <= 'Z' {
+			char += 'a' - 'A'
 		}
 
 		builder.WriteByte(char)
@@ -231,229 +174,245 @@ func asciiUpper(name string) string {
 }
 
 func isKnownCapability(name string) bool {
-	switch asciiUpper(name) {
-	case "CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID",
-		"KILL", "SETGID", "SETUID", "SETPCAP", "LINUX_IMMUTABLE",
-		"NET_BIND_SERVICE", "NET_BROADCAST", "NET_ADMIN", "NET_RAW",
-		"IPC_LOCK", "IPC_OWNER", "SYS_MODULE", "SYS_RAWIO",
-		"SYS_CHROOT", "SYS_PTRACE", "SYS_PACCT", "SYS_ADMIN",
-		"SYS_BOOT", "SYS_NICE", "SYS_RESOURCE", "SYS_TIME",
-		"SYS_TTY_CONFIG", "MKNOD", "LEASE", "AUDIT_WRITE",
-		"AUDIT_CONTROL", "SETFCAP", "MAC_OVERRIDE", "MAC_ADMIN",
-		"SYSLOG", "WAKE_ALARM", "BLOCK_SUSPEND", "AUDIT_READ",
-		"PERFMON", "BPF", "CHECKPOINT_RESTORE":
+	switch asciiLower(name) {
+	case "chown", "dac_override", "dac_read_search", "fowner", "fsetid",
+		"kill", "setgid", "setuid", "setpcap", "linux_immutable",
+		"net_bind_service", "net_broadcast", "net_admin", "net_raw",
+		"ipc_lock", "ipc_owner", "sys_module", "sys_rawio",
+		"sys_chroot", "sys_ptrace", "sys_pacct", "sys_admin",
+		"sys_boot", "sys_nice", "sys_resource", "sys_time",
+		"sys_tty_config", "mknod", "lease", "audit_write",
+		"audit_control", "setfcap", "mac_override", "mac_admin",
+		"syslog", "wake_alarm", "block_suspend", "audit_read",
+		"perfmon", "bpf", "checkpoint_restore":
 		return true
 	default:
 		return false
 	}
 }
 
-// Validate checks an AppArmor profile for structural issues. It reports:
-//
-//   - paths longer than MaxPathLen (ErrPathTooLong), on their own and
-//     before anything else;
-//   - empty paths (ErrEmptyPath);
-//   - paths referencing AppArmor variables, which the merge cannot
-//     interpret (ErrUnsupportedVariable);
-//   - a path listed in more than one filesystem category (ErrDuplicatePath)
-//     or more than once within one (ErrDuplicatePathInCategory);
-//   - empty capability names (ErrEmptyCapability) and capability names
-//     listed more than once, compared case-insensitively
-//     (ErrDuplicateCapability).
-//
-// Paths are compared as the merge matches them, with repeated slashes
-// collapsed and escape sequences resolved, so "/etc//passwd",
-// "/etc/passwd" and `/etc/\passwd` are one path. Nothing else is checked:
-// patterns apparmor_parser rejects, duplicate executable and library paths
-// and capability names outside the known set pass here and are reported by
-// ValidateArtifact or ValidateStrict.
-//
-// Validate is what Intersect and Union run on each input after folding the
-// duplicates within one list, so a merge fails on what Validate reports
-// except a path or capability listed twice in one list. A profile listing
-// one path twice is still worth reporting wherever a profile is checked
-// rather than merged, since it says twice what it means once. See the
-// Validation section of the package documentation.
-//
-// Failures are collected and returned together, up to 32: past that the
-// error lists the first 32 and a count of the rest and matches
-// ErrMoreProblems, so a sentinel a profile violates can be absent from the
-// error that reports it.
+// Validate checks that a profile is well-formed, as the Validation and
+// Paths the validators reject sections describe: it reports a nil profile
+// (ErrNilProfile), paths that are too long, empty, relative or reference a
+// variable, a path listed in two filesystem categories
+// (ErrDuplicatePathAcrossCategories) or twice within one list
+// (ErrDuplicatePathInList), and empty or repeated capability names. Paths
+// are compared as the merge matches them, so "/etc//passwd", "/etc/passwd"
+// and `/etc/\passwd` are one path. Failures are collected into one bounded
+// report.
 func Validate(profile *Profile) error {
 	if profile == nil {
 		return ErrNilProfile
 	}
 
-	_, err := validateStructure(profile)
+	// Nothing Validate checks matches a name against a pattern, so it
+	// identifies paths without compiling them.
+	check := newValidator(newKeyCache())
+	check.structure(profile, true)
 
-	return err
+	return check.report.Err()
 }
 
-// validateStructure runs the checks of Validate on a non-nil profile and
-// reports whether it stopped at an oversized path. ValidateStrict and
-// ValidateArtifact read that flag rather than measuring every path again:
-// their pattern checks have nothing to work on once a path is oversized.
-func validateStructure(profile *Profile) (bool, error) {
-	// Oversized paths are reported on their own: every other check scans
-	// the paths.
-	err := validatePathLengths(profile)
-	if err != nil {
-		return true, err
-	}
-
-	var errs []error
-
-	visitPathLists(profile, func(context string, paths []string) {
-		errs = append(errs, validateEmptyPaths(context, paths)...)
-		errs = append(errs, validateNoVariables(context, paths)...)
-	})
-
-	if profile.Filesystem != nil {
-		normalized := &FilesystemRules{
-			ReadOnlyPaths:  normalizePaths(profile.Filesystem.ReadOnlyPaths),
-			WriteOnlyPaths: normalizePaths(profile.Filesystem.WriteOnlyPaths),
-			ReadWritePaths: normalizePaths(profile.Filesystem.ReadWritePaths),
-		}
-
-		err := validateFilesystemPaths(normalized)
-		if err != nil {
-			errs = append(errs, err)
-		}
-
-		err = validateDuplicatePathsInCategory(normalized)
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	if profile.Capabilities != nil {
-		err := validateEmptyCapabilities(
-			profile.Capabilities.AllowedCapabilities,
-		)
-		if err != nil {
-			errs = append(errs, err)
-		}
-
-		err = validateDuplicateCapabilities(
-			profile.Capabilities.AllowedCapabilities,
-		)
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	return false, merge.JoinLimited(errs...)
-}
-
-// ValidateStrict validates a profile a person wrote. It rejects everything
-// ValidateArtifact rejects and, on top of that, capability names outside
-// the known set of Linux capabilities (ErrUnknownCapability) and duplicate
-// paths in AllowedExecutables or AllowedLibraries, compared as the merge
-// matches them (ErrDuplicateExecutablePath). A profile that passes here
-// therefore passes ValidateArtifact and Validate, the same order of
-// strictness the seccomp and landlock packages use.
-//
-// It applies the limits ValidateArtifact applies (MaxArtifactPaths,
-// MaxArtifactPatternBytes and MaxArtifactCapabilities), first and on their
-// own: a profile that large is generated rather than written, and a
-// generator is what the limits are there to keep in hand. The merge
-// deduplicates executable and library paths and treats capability names as
-// opaque, so Validate and ValidateArtifact accept both.
-func ValidateStrict(profile *Profile) error {
-	errs, err := artifactErrors(profile)
-	if err != nil {
-		return err
-	}
-
-	if profile.Capabilities != nil {
-		errs = append(errs, validateCapabilityNames(profile.Capabilities.AllowedCapabilities))
-	}
-
-	if profile.Executable != nil {
-		errs = append(errs, validateDuplicatesInSlice(
-			"AllowedExecutables",
-			normalizePaths(profile.Executable.AllowedExecutables),
-			ErrDuplicateExecutablePath,
-		)...)
-		errs = append(errs, validateDuplicatesInSlice(
-			"AllowedLibraries",
-			normalizePaths(profile.Executable.AllowedLibraries),
-			ErrDuplicateExecutablePath,
-		)...)
-	}
-
-	return merge.JoinLimited(errs...)
-}
-
-// ValidateArtifact validates an artifact: a profile the caller did not
-// write, such as one a container runtime pulled from a registry. It runs
-// every check of Validate and adds what a runtime could not load or would
-// silently drop: relative paths (ErrRelativePath), patterns apparmor_parser
-// rejects (ErrInvalidGlob), patterns past the matcher's limits
-// (ErrGlobTooComplex), which would vanish from an intersection without a
-// trace, "." or ".." components (ErrDotComponent) and NUL bytes
-// (ErrNulInPath), which match nothing, characters apparmor_parser's lexer
-// does not accept unescaped (ErrUnquotablePath), which a consumer rendering
-// the profile would turn into rules of the author's choosing, and capability
-// names that are not a word of letters, digits and "_"
-// (ErrInvalidCapabilityName). See the Paths the validators reject section
-// of the package documentation.
-//
-// A profile past MaxArtifactPaths (ErrTooManyPaths),
-// MaxArtifactPatternBytes (ErrTooManyPatternBytes) or
-// MaxArtifactCapabilities (ErrTooManyCapabilities) is refused first and on
-// its own, rather than scanned.
-//
-// A capability name need not be one this package knows, since a newer
-// kernel may know it, and duplicate executable and library paths are
-// accepted, as the merge deduplicates them; ValidateStrict reports both.
-// ValidateArtifact does not compare the profile against a baseline; callers
-// intersect the result with their baseline afterwards.
-func ValidateArtifact(profile *Profile) error {
-	errs, err := artifactErrors(profile)
-	if err != nil {
-		return err
-	}
-
-	return merge.JoinLimited(errs...)
-}
-
-// artifactErrors runs the checks of ValidateArtifact and returns what they
-// found. ValidateStrict starts from the same list and adds to it, so that a
-// profile it accepts is one ValidateArtifact accepts by construction rather
-// than by two functions being kept alike.
-//
-// The second result is a failure that ends validation on its own: a nil
-// profile, or one past a size limit, which is refused rather than scanned.
-func artifactErrors(profile *Profile) ([]error, error) {
+// validateMergeInput runs the checks a merge makes on one of its inputs:
+// those of Validate except the duplicates within one list, which the merge
+// folds. It reads the profile as the caller wrote it, so that a failure
+// names the caller's index and spelling rather than those of the
+// deduplicated copy the merge goes on to work with. It returns the
+// normalized copy of the profile its checks compared, which the merge goes
+// on with, so that every path is normalized once.
+func validateMergeInput(profile *Profile, matchers *matcherCache) (*Profile, error) {
 	if profile == nil {
 		return nil, ErrNilProfile
 	}
 
-	err := validatePathCount(profile)
+	check := newValidator(matchers)
+	normalized, _ := check.structure(profile, false)
+
+	err := check.report.Err()
 	if err != nil {
 		return nil, err
 	}
 
-	oversized, err := validateStructure(profile)
+	// Analyze every path of the input now, before the next input is read,
+	// so that the call's compile budget goes to the inputs in the order
+	// they are given: a baseline listed first is compiled before anything
+	// the artifacts after it hold. structure has analyzed the filesystem
+	// rules already, and the merge reads the paths normalized, so that is
+	// how they are analyzed here.
+	for _, paths := range pathLists(normalized) {
+		for _, path := range *paths {
+			matchers.matcher(path)
+		}
+	}
 
-	var errs []error
+	return normalized, nil
+}
 
+// validator holds the state of one validation call: the failures found so
+// far, which are formatted only while the report has room for them, and the
+// analyses of the patterns the call reads.
+type validator struct {
+	report   merge.Collector
+	matchers *matcherCache
+	// strict reports a ValidateStrict call, which takes a misspelled
+	// capability name for an unknown one as well.
+	strict bool
+}
+
+func newValidator(matchers *matcherCache) *validator {
+	return &validator{matchers: matchers}
+}
+
+// structure runs the checks of Validate on a non-nil profile and returns
+// the normalized copy of the profile (see normalizeProfile) its checks
+// compared, which ValidateStrict, ValidateArtifact and the merge read rather
+// than normalizing every path again. Where a path is oversized it returns
+// nil and false: that is reported on its own, before anything is
+// normalized, and the other checks have nothing to work on then.
+// listDuplicates selects the checks for a path or capability listed twice
+// within one list, which a merge leaves out.
+func (check *validator) structure(
+	profile *Profile, listDuplicates bool,
+) (*Profile, bool) {
+	// Oversized paths are reported on their own, before anything is
+	// normalized: every other check scans the paths.
+	var lengths merge.Collector
+
+	for context, paths := range pathLists(profile) {
+		rejectPaths(&lengths, context, *paths, func(path string) bool {
+			return len(path) > maxGlobPatternLen
+		}, ErrPathTooLong, showLength)
+	}
+
+	err := lengths.Err()
 	if err != nil {
-		errs = append(errs, err)
+		check.report.Add(err)
+
+		return nil, false
+	}
+
+	normalized := normalizeProfile(profile)
+
+	for context, paths := range pathLists(profile) {
+		check.reject(context, *paths, func(path string) bool {
+			return path == ""
+		}, ErrEmptyPath, showNothing)
+		// A path that references a variable is reported as such alone:
+		// "@{HOME}/x" does not start with "/" before the parser expands it.
+		check.reject(context, *paths, func(path string) bool {
+			return relativePath(path) && !referencesVariable(path)
+		}, ErrRelativePath, showQuoted)
+		check.reject(context, *paths, referencesVariable, ErrUnsupportedVariable, showQuoted)
+	}
+
+	check.duplicatePaths(profile, normalized, listDuplicates)
+
+	if profile.Capabilities != nil {
+		caps := profile.Capabilities.AllowedCapabilities
+
+		check.emptyCapabilities(caps)
+
+		if listDuplicates {
+			check.duplicateCapabilities(caps)
+		}
+	}
+
+	return normalized, true
+}
+
+// ValidateStrict validates a profile a person wrote. It rejects everything
+// ValidateArtifact rejects, applying the same size limits first, plus
+// capability names outside the known set (ErrUnknownCapability). A
+// misspelled name is reported once, by a failure that matches both
+// ErrInvalidCapabilityName and ErrUnknownCapability.
+func ValidateStrict(profile *Profile) error {
+	check := newValidator(newMatcherCache())
+	check.strict = true
+
+	err := check.artifact(profile)
+	if err != nil {
+		return err
 	}
 
 	if profile.Capabilities != nil {
-		errs = append(errs, validateCapabilitySpelling(
-			profile.Capabilities.AllowedCapabilities,
-		)...)
+		check.capabilityNames(profile.Capabilities.AllowedCapabilities)
 	}
 
-	if !oversized {
-		errs = append(errs, validateLoadablePaths(profile)...)
+	return check.report.Err()
+}
+
+// duplicatePaths reports the paths listed in two filesystem categories and,
+// with listDuplicates, the paths one list lists twice, filesystem category,
+// AllowedExecutables or AllowedLibraries alike, compared as the merge
+// matches them, read from normalized, the normalized copy of the profile.
+func (check *validator) duplicatePaths(profile, normalized *Profile, listDuplicates bool) {
+	if profile.Filesystem != nil {
+		check.filesystemDuplicates(profile.Filesystem, normalized.Filesystem, listDuplicates)
 	}
 
-	return errs, nil
+	if !listDuplicates || profile.Executable == nil {
+		return
+	}
+
+	check.listDuplicates(
+		allowedExecutablesPath, profile.Executable.AllowedExecutables,
+		normalized.Executable.AllowedExecutables, ErrDuplicatePathInList,
+	)
+	check.listDuplicates(
+		allowedLibrariesPath, profile.Executable.AllowedLibraries,
+		normalized.Executable.AllowedLibraries, ErrDuplicatePathInList,
+	)
+}
+
+// ValidateArtifact validates an artifact, a profile the caller did not
+// write. It refuses a profile past MaxArtifactPaths (ErrTooManyPaths),
+// MaxArtifactPatternBytes (ErrTooManyPatternBytes) or
+// MaxArtifactCapabilities (ErrTooManyCapabilities) first and on its own,
+// then runs every check of Validate and reports what a runtime could not
+// load, would silently drop or would render as further rules
+// (ErrInvalidGlob, ErrGlobTooComplex, ErrDotComponent, ErrNulInPath,
+// ErrUnquotablePath, ErrInvalidCapabilityName); see the Paths the
+// validators reject section. It accepts unknown capability names, and does
+// not compare the profile against a baseline.
+func ValidateArtifact(profile *Profile) error {
+	check := newValidator(newMatcherCache())
+
+	err := check.artifact(profile)
+	if err != nil {
+		return err
+	}
+
+	return check.report.Err()
+}
+
+// artifact runs the checks of ValidateArtifact, collecting what they find.
+// ValidateStrict starts from the same report and adds to it, so that a
+// profile it accepts is one ValidateArtifact accepts by construction rather
+// than by two functions being kept alike.
+//
+// It returns a failure that ends validation on its own: a nil profile, or
+// one past a size limit, which is refused rather than scanned.
+func (check *validator) artifact(profile *Profile) error {
+	if profile == nil {
+		return ErrNilProfile
+	}
+
+	err := validatePathCount(profile)
+	if err != nil {
+		return err
+	}
+
+	normalized, scanned := check.structure(profile, true)
+
+	if profile.Capabilities != nil {
+		check.capabilitySpelling(profile.Capabilities.AllowedCapabilities)
+	}
+
+	if scanned {
+		check.loadablePaths(profile, normalized, true)
+	}
+
+	return nil
 }
 
 // validatePathCount reports a profile holding more paths than
@@ -461,96 +420,97 @@ func artifactErrors(profile *Profile) ([]error, error) {
 // MaxArtifactPatternBytes, or more capabilities than MaxArtifactCapabilities.
 // The message names the count and the limit it exceeds.
 //
-// Whether a path is a pattern is decided by the bytes it holds rather than
-// by compiling it, so that counting an over-large profile costs no more than
-// reading it.
+// Whether a path is a pattern is decided as IsGlobPattern decides it, by the
+// parser port alone, which is linear in the path and compiles nothing, so
+// that counting an over-large profile costs no more than reading it. A path
+// whose escapes leave no glob token, such as `/a/My\ Documents`, is no
+// pattern: the merge compiles nothing for it, which is what the limit
+// bounds. The paths are counted first, so that none of a profile past
+// MaxArtifactPaths is analyzed.
 func validatePathCount(profile *Profile) error {
 	count := 0
+
+	for _, paths := range pathLists(profile) {
+		count += len(*paths)
+	}
+
+	if count > MaxArtifactPaths {
+		return fmt.Errorf("%s: %d paths: %w (max %d)",
+			pathListsScope, count, ErrTooManyPaths, MaxArtifactPaths)
+	}
+
 	patternBytes := 0
 
-	visitPathLists(profile, func(_ string, paths []string) {
-		count += len(paths)
-
-		for _, path := range paths {
-			if strings.ContainsAny(path, patternSyntax) {
+	for _, paths := range pathLists(profile) {
+		for _, path := range *paths {
+			if IsGlobPattern(path) {
 				patternBytes += len(path)
 			}
 		}
-	})
-
-	if count > MaxArtifactPaths {
-		return fmt.Errorf("%d paths, at most %d: %w",
-			count, MaxArtifactPaths, ErrTooManyPaths)
 	}
 
 	if patternBytes > MaxArtifactPatternBytes {
-		return fmt.Errorf("%d bytes of glob patterns, at most %d: %w",
-			patternBytes, MaxArtifactPatternBytes, ErrTooManyPatternBytes)
+		return fmt.Errorf("%s: %d bytes: %w (max %d)",
+			pathListsScope, patternBytes, ErrTooManyPatternBytes, MaxArtifactPatternBytes)
 	}
 
 	if profile.Capabilities != nil &&
 		len(profile.Capabilities.AllowedCapabilities) > MaxArtifactCapabilities {
-		return fmt.Errorf("%d capabilities, at most %d: %w",
-			len(profile.Capabilities.AllowedCapabilities),
-			MaxArtifactCapabilities, ErrTooManyCapabilities)
+		return fmt.Errorf("%s: %d capabilities: %w (max %d)",
+			allowedCapabilitiesPath, len(profile.Capabilities.AllowedCapabilities),
+			ErrTooManyCapabilities, MaxArtifactCapabilities)
 	}
 
 	return nil
 }
 
-// validateLoadablePaths reports the paths apparmor_parser would refuse and
-// the glob patterns the matcher drops, which ValidateStrict and
-// ValidateArtifact both check. Callers run it only when no path is
-// oversized, which validateStructure has already reported.
-func validateLoadablePaths(profile *Profile) []error {
-	var errs []error
+// loadablePaths reports the paths apparmor_parser would refuse and the glob
+// patterns the matcher drops, which ValidateStrict and ValidateArtifact both
+// check, given the profile's normalized copy (see normalizeProfile).
+// ValidateBaseline runs it without unquotable, the check of the characters a
+// rule cannot hold unescaped, since a baseline is rendered through
+// QuotePath, whose spelling it checks instead. Callers run it only when no
+// path is oversized, which structure has already reported.
+func (check *validator) loadablePaths(profile, normalizedProfile *Profile, unquotable bool) {
+	// The copy has the sections of the profile, each list normalized
+	// element by element, so pathLists yields the same lists of both in the
+	// same order.
+	var normalizedLists [][]string
 
-	visitPathLists(profile, func(context string, paths []string) {
+	for _, list := range pathLists(normalizedProfile) {
+		normalizedLists = append(normalizedLists, *list)
+	}
+
+	idx := 0
+
+	for context, list := range pathLists(profile) {
 		// Normalizing never changes whether a path is absolute, which
 		// characters it holds, or which escapes it spells beyond dropping
-		// escaped slashes from a run of slashes, so those checks
-		// read the raw paths and report them as written. The pattern checks
-		// apply to the normalized form, which is what the merge matches.
-		normalized := normalizePaths(paths)
+		// escaped slashes from a run of slashes, so those checks read the
+		// raw paths and report them as written. The pattern checks apply to
+		// the normalized form, which is what the merge matches.
+		paths, normalized := *list, normalizedLists[idx]
+		idx++
 
-		errs = append(errs, validateAbsolutePaths(context, paths)...)
-		errs = append(errs, rejectPaths(
-			context, paths, hasUnquotableChar, ErrUnquotablePath, true,
-		)...)
-		errs = append(errs, rejectPaths(
-			context, paths, hasNul, ErrNulInPath, true,
-		)...)
-		errs = append(errs, validateGlobStatus(context, normalized)...)
-		errs = append(errs, rejectPaths(
-			context, normalized, hasDotComponent, ErrDotComponent, true,
-		)...)
-	})
+		if unquotable {
+			check.reject(context, paths, hasUnquotableChar, ErrUnquotablePath, showQuoted)
+		}
 
-	return errs
+		check.reject(context, paths, hasNul, ErrNulInPath, showQuoted)
+		check.rejectInvalidGlobs(context, normalized)
+		check.reject(context, normalized, func(path string) bool {
+			return dotComponentIn(path, check.matchers.matcher(path))
+		}, ErrDotComponent, showQuoted)
+	}
 }
 
-// validatePathLengths reports the paths longer than the pattern limit.
-func validatePathLengths(profile *Profile) error {
-	var errs []error
-
-	visitPathLists(profile, func(context string, paths []string) {
-		errs = append(errs, rejectPaths(context, paths, func(path string) bool {
-			return len(path) > maxGlobPatternLen
-		}, ErrPathTooLong, false)...)
-	})
-
-	return merge.JoinLimited(errs...)
-}
-
-// hasDotComponent reports whether a path has a "." or ".." component, with
-// escape sequences resolved. For a glob, the components of the literal text
-// before the first glob token count, and so do the later components that
-// are exactly "." or ".." and lie outside every alternation and class: a
-// dot component inside an alternation, as in "/{a,b/./c}", only rules out
-// that alternative.
-func hasDotComponent(path string) bool {
-	matcher := matcherFor(path)
-
+// dotComponentIn reports whether a path, given its analysis, has a "." or
+// ".." component, with escape sequences resolved. For a glob, the
+// components of the literal text before the first glob token count, and so
+// do the later components that are exactly "." or ".." and lie outside every
+// alternation and class: a dot component inside an alternation, as in
+// "/{a,b/./c}", only rules out that alternative.
+func dotComponentIn(path string, matcher *globMatcher) bool {
 	switch matcher.kind {
 	case kindInvalid:
 		return false
@@ -586,7 +546,10 @@ func ungroupedDotComponent(pattern string) bool {
 
 // dotScanner holds the state of ungroupedDotComponent.
 type dotScanner struct {
-	component strings.Builder
+	// dots counts the "." characters of the current component, and other
+	// reports that it holds any other character, which rules it out.
+	dots  int
+	other bool
 	// grouped reports that the current component holds part of an
 	// alternation or class.
 	grouped bool
@@ -616,10 +579,20 @@ func (scan *dotScanner) step(char byte) bool {
 	case char == '/':
 		return scan.endComponent()
 	default:
-		scan.component.WriteByte(char)
+		scan.add(char)
 	}
 
 	return false
+}
+
+// add records a character of the current component outside every
+// alternation and class.
+func (scan *dotScanner) add(char byte) {
+	if char == '.' {
+		scan.dots++
+	} else {
+		scan.other = true
+	}
 }
 
 // nest tracks the classes and alternations an unescaped character opens or
@@ -641,69 +614,221 @@ func (scan *dotScanner) nest(char byte) {
 // endComponent ends the current component and reports whether it is an
 // ungrouped "." or "..".
 func (scan *dotScanner) endComponent() bool {
-	text := scan.component.String()
-	grouped := scan.grouped
+	dot := !scan.grouped && !scan.other && (scan.dots == 1 || scan.dots == 2)
 
-	scan.component.Reset()
+	scan.dots = 0
+	scan.other = false
 	scan.grouped = false
 
-	return !grouped && (text == "." || text == "..")
+	return dot
 }
 
 // dotComponent reports whether a slash-separated text has a component that
-// is exactly "." or "..".
+// is exactly "." or "..". It walks the components with strings.Cut rather
+// than strings.SplitSeq, whose iterator allocates on every call before Go
+// 1.25, and validation calls it for every path.
 func dotComponent(text string) bool {
-	for component := range strings.SplitSeq(text, "/") {
+	for {
+		component, rest, more := strings.Cut(text, "/")
 		if component == "." || component == ".." {
 			return true
+		}
+
+		if !more {
+			return false
+		}
+
+		text = rest
+	}
+}
+
+// The JSON paths of the lists of a profile, which error messages name an
+// entry by, as in "filesystem.readOnlyPaths[2]".
+const (
+	allowedExecutablesPath  = "executable.allowedExecutables"
+	allowedLibrariesPath    = "executable.allowedLibraries"
+	readOnlyPathsPath       = "filesystem.readOnlyPaths"
+	writeOnlyPathsPath      = "filesystem.writeOnlyPaths"
+	readWritePathsPath      = "filesystem.readWritePaths"
+	allowedCapabilitiesPath = "capability.allowedCapabilities"
+	// pathListsScope names the sections whose path lists a profile-wide
+	// limit counts together.
+	pathListsScope = "executable, filesystem"
+)
+
+// shownValue is how a failure about a path shows the path.
+type shownValue int
+
+const (
+	// showQuoted quotes the path, bounded.
+	showQuoted shownValue = iota
+	// showNothing leaves the path out, for one whose text says nothing,
+	// such as an empty one or a pattern of hundreds of alternatives.
+	showNothing
+	// showLength shows the length of the path rather than the path, for
+	// one too long to show.
+	showLength
+)
+
+// rejectPaths reports every path for which reject holds, showing the path as
+// show says. A failure is formatted only while the report has room for it.
+func rejectPaths(
+	report *merge.Collector,
+	context string, paths []string, reject func(string) bool, sentinel error, show shownValue,
+) {
+	for idx, path := range paths {
+		if !reject(path) {
+			continue
+		}
+
+		report.Report(func() error {
+			switch show {
+			case showNothing:
+				return fmt.Errorf("%s[%d]: %w", context, idx, sentinel)
+			case showLength:
+				return fmt.Errorf("%s[%d]: %d bytes: %w", context, idx, len(path), sentinel)
+			case showQuoted:
+			}
+
+			return fmt.Errorf("%s[%d]: %s: %w", context, idx, merge.QuoteBounded(path), sentinel)
+		})
+	}
+}
+
+// reject reports every path for which reject holds, as rejectPaths does.
+func (check *validator) reject(
+	context string, paths []string, reject func(string) bool, sentinel error, show shownValue,
+) {
+	rejectPaths(&check.report, context, paths, reject, sentinel, show)
+}
+
+// referencesVariable reports whether apparmor_parser reads a path as
+// referencing a variable, as extract_variable finds one. The parser resolves
+// escapes before it expands variables, so the check reads the path with its
+// escapes resolved (see decodeEscapes): `\x40{HOME}` references one as much
+// as "@{HOME}" does, while `\@{HOME}`, whose "@" is escaped, and
+// `\x40\x7bHOME}`, whose "{" stays escaped, do not.
+//
+// A reference is an "@{" without a backslash escaping its "@", up to the
+// first "}" no backslash escapes. apparmor_parser 5 reads one whose name
+// is a letter followed by letters, digits and "_" up to a comma, such as
+// "@{a,b}", as an alternation after a literal "@" (VAR_INVAL_COMMA), and
+// refuses to load any other name that is not a letter followed by letters,
+// digits and "_", one with a comma after another character, such as
+// "@{,a}" or "@{a-b,c}", included. An "@{" without a closing "}" is no
+// reference.
+// The check reports every reference other than the comma form, also one
+// the parser refuses, and also one a parser scanning past an earlier comma
+// form would skip, so it reports at least what any parser release expands.
+// An empty name "@{}", which apparmor_parser 5 skips but earlier releases
+// refuse, is reported as well.
+func referencesVariable(path string) bool {
+	text := decodeEscapes(path)
+	escaped := false
+
+	// Built at the first "@{", which most paths lack (see closingBraces).
+	var closing []int
+
+	for idx := 0; idx < len(text); idx++ {
+		switch text[idx] {
+		case '\\':
+			escaped = !escaped
+		case '@':
+			if escaped || !strings.HasPrefix(text[idx:], "@{") {
+				escaped = false
+
+				continue
+			}
+
+			if closing == nil {
+				closing = closingBraces(text)
+			}
+
+			if variableName(text, idx+len("@{"), closing) {
+				return true
+			}
+
+			// Like extract_variable, go on after the "{" and the character
+			// behind it, which it reads as part of the name, not as an
+			// escape or an "@".
+			idx += len("@{")
+		default:
+			escaped = false
 		}
 	}
 
 	return false
 }
 
-// rejectPaths reports every path for which reject holds, quoting the path
-// unless quote is false.
-func rejectPaths(
-	context string, paths []string, reject func(string) bool, sentinel error, quote bool,
-) []error {
-	var errs []error
+// variableName reports whether the text after an "@{", which starts at
+// start, closes a variable reference the parser expands or refuses: an
+// empty name, or a name up to the first unescaped "}" other than the comma
+// form (see commaForm). closing is what closingBraces returns for text.
+// Like extract_variable, it does not read the character at start for the
+// closing brace or an escape.
+func variableName(text string, start int, closing []int) bool {
+	if start >= len(text) {
+		return false
+	}
 
-	for idx, path := range paths {
-		if !reject(path) {
-			continue
-		}
+	if text[start] == '}' {
+		return true
+	}
 
-		if quote {
-			errs = append(errs, fmt.Errorf(
-				"%s[%d]: %s: %w", context, idx, merge.QuoteBounded(path), sentinel,
-			))
-		} else {
-			errs = append(errs, fmt.Errorf("%s[%d]: %w", context, idx, sentinel))
+	end := closing[start+1]
+
+	return end >= 0 && !commaForm(text[start:end])
+}
+
+// closingBraces returns, for each position of text and the one past its
+// end, the index of the first "}" no backslash escapes when text is read
+// from that position on in the unescaped state, or -1 where there is none.
+// A backslash escapes the character after it, after which the read goes on
+// unescaped, so one pass from the end answers every position: each "@{" of
+// a path would otherwise read the rest of the path again, which is
+// quadratic in its length where no "}" closes them.
+func closingBraces(text string) []int {
+	closing := make([]int, len(text)+1)
+	closing[len(text)] = -1
+
+	for idx := len(text) - 1; idx >= 0; idx-- {
+		switch {
+		case text[idx] == '}':
+			closing[idx] = idx
+		case text[idx] != '\\':
+			closing[idx] = closing[idx+1]
+		case idx+1 < len(text):
+			closing[idx] = closing[idx+2]
+		default:
+			closing[idx] = -1
 		}
 	}
 
-	return errs
+	return closing
 }
 
-// validateNoVariables reports paths that reference an AppArmor variable. The
-// parser resolves escapes before it expands variables, so `\x40{HOME}`
-// references one as much as "@{HOME}" does: the check looks at the path with
-// its escapes resolved too.
-func validateNoVariables(context string, paths []string) []error {
-	return rejectPaths(context, paths, func(path string) bool {
-		return strings.Contains(path, "@{") ||
-			strings.Contains(decodeEscapes(path), "@{")
-	}, ErrUnsupportedVariable, true)
+// commaForm reports whether apparmor_parser 5 skips a variable name as an
+// alternation rather than refusing it (VAR_INVAL_COMMA in variable.cc): a
+// letter, then letters, digits and "_" up to the first comma.
+func commaForm(name string) bool {
+	before, _, found := strings.Cut(name, ",")
+	if !found || before == "" || !isASCIILetter(before[0]) {
+		return false
+	}
+
+	for idx := range len(before) {
+		char := before[idx]
+		if !isASCIILetter(char) && (char < '0' || char > '9') && char != '_' {
+			return false
+		}
+	}
+
+	return true
 }
 
-// validateAbsolutePaths reports paths that do not start with "/", the only
-// form apparmor_parser accepts for a file rule. Empty paths are reported by
-// Validate instead.
-func validateAbsolutePaths(context string, paths []string) []error {
-	return rejectPaths(context, paths, func(path string) bool {
-		return path != "" && path[0] != '/'
-	}, ErrRelativePath, true)
+// isASCIILetter reports whether the byte is an ASCII letter.
+func isASCIILetter(char byte) bool {
+	return char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
 }
 
 // unquotableChars are the characters apparmor_parser's lexer does not accept
@@ -740,31 +865,41 @@ var lexerPath = regexp.MustCompile(`^(?:[^ \t\r\n"!,]|,[^ \t\r\n"!,]|\\[ \t"!,])
 //
 // A backslash protects the character after it only where that character can
 // be written in a rule at all. The parser resolves no escape whose second
-// byte is a control character (see escapeSequence), so the backslash and the
-// byte both survive into the rule: `/tmp/a\` followed by a raw newline is a
-// path holding a newline, and a consumer rendering it writes a rule that
-// ends mid-path and a second rule of the path author's choosing. The two-
-// character forms spell the same paths safely (\n, \r, \t, or \x0a), so
-// nothing is lost by refusing this one.
+// byte is a control character (see escapeSequence) and drops the backslash
+// when it translates the pattern, keeping the byte: `/tmp/a\` followed by a
+// raw newline is a path holding a newline, and a consumer rendering it
+// writes a rule that ends mid-path and a second rule of the path author's
+// choosing. The two-character forms spell the same paths safely (\n, \r,
+// \t, or \x0a), so nothing is lost by refusing this one, which
+// hasUnprintable does along with every other control byte.
 //
 // Pairing each backslash with the next byte is how the merge reads a path,
 // not how the lexer splits it, so the path also has to be one token to the
 // lexer (see splitsLexerToken).
+//
+// A character that is not printable is reported too (see hasUnprintable),
+// although the lexer reads it as part of the path: it has an escape that
+// spells it, and written out raw it reaches whoever reads the rendered
+// profile or a log of it.
 func hasUnquotableChar(path string) bool {
-	if splitsLexerToken(path) {
-		return true
+	// An empty path is reported as ErrEmptyPath; it holds no character.
+	if path == "" {
+		return false
 	}
 
+	return splitsLexerToken(path) || hasUnprintable(path) || hasUnescapedChar(path)
+}
+
+// hasUnescapedChar reports whether a path, read as the merge reads it,
+// holds one of unquotableChars unescaped or a comma that does not continue
+// the path.
+func hasUnescapedChar(path string) bool {
 	for idx := 0; idx < len(path); idx++ {
 		char := path[idx]
 
 		switch {
 		case char == '\\':
 			idx++
-
-			if idx < len(path) && isControlByte(path[idx]) {
-				return true
-			}
 		case char == ',':
 			if idx+1 >= len(path) || unquotable(path[idx+1]) {
 				return true
@@ -787,10 +922,36 @@ func splitsLexerToken(path string) bool {
 	return strings.HasSuffix(path, `\`) || !lexerPath.MatchString(path)
 }
 
-// isControlByte reports whether a byte is one no rule can carry in the
-// clear: the C0 controls and DEL. A path names them with an escape.
-func isControlByte(char byte) bool {
-	return char < 0x20 || char == 0x7f
+// hasUnprintable reports whether a path holds a character encoded as UTF-8
+// that does not print as itself (see merge.PrintsAsItself): a C0 or C1
+// control, DEL, a format character such as a bidirectional override, a
+// separator other than the ASCII space, such as U+2028, or a character that
+// renders as nothing or as a blank, such as U+3164. A terminal acts on an
+// escape sequence a profile carries in the clear, a vertical tab, a form
+// feed, U+0085 and U+2028 end a line for many line-based tools, and a blank
+// hides which file a path names, so a consumer rendering or logging such a
+// path writes out text of the author's choosing. It is what the package's
+// error messages escape when they quote a path, so a path they would show
+// escaped is one ValidateArtifact refuses.
+//
+// Bytes that are not valid UTF-8 are left alone: a file name is a sequence
+// of bytes, and one in another encoding is still a name the kernel can hand
+// AppArmor.
+func hasUnprintable(path string) bool {
+	for idx := 0; idx < len(path); {
+		char, size := utf8.DecodeRuneInString(path[idx:])
+		idx += size
+
+		if char == utf8.RuneError && size == 1 {
+			continue
+		}
+
+		if !merge.PrintsAsItself(char) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // unquotable reports whether a character has to be escaped to stay part of a
@@ -830,24 +991,50 @@ func hasNul(path string) bool {
 	return false
 }
 
-// validateCapabilitySpelling reports the capability names holding a
-// character that cannot spell one. An empty name is left to
-// validateEmptyCapabilities, which reports it as ErrEmptyCapability.
-func validateCapabilitySpelling(caps []string) []error {
-	var errs []error
-
+// capabilitySpelling reports the capability names holding a character that
+// cannot spell one, or the "cap_" prefix (see capabilitySpelled). An empty
+// name is left to emptyCapabilities, which reports it as
+// ErrEmptyCapability. For ValidateStrict such a name is also one outside
+// the known set, and the one failure reporting it matches
+// ErrUnknownCapability as well, so that a caller matching either sentinel
+// finds it while the report names it once.
+func (check *validator) capabilitySpelling(caps []string) {
 	for idx, name := range caps {
-		if name == "" || capabilityWord(name) {
+		if name == "" || capabilitySpelled(name) {
 			continue
 		}
 
-		errs = append(errs, fmt.Errorf(
-			"AllowedCapabilities[%d]: %s: %w",
-			idx, merge.QuoteBounded(name), ErrInvalidCapabilityName,
-		))
-	}
+		check.report.Report(func() error {
+			hint := ""
+			if capabilityWord(name) {
+				hint = " (apparmor_parser names it without the cap_ prefix)"
+			}
 
-	return errs
+			if check.strict {
+				return fmt.Errorf(
+					"%s[%d]: %s: %w%s, so an %w",
+					allowedCapabilitiesPath, idx, merge.QuoteBounded(name),
+					ErrInvalidCapabilityName, hint, ErrUnknownCapability,
+				)
+			}
+
+			return fmt.Errorf(
+				"%s[%d]: %s: %w%s",
+				allowedCapabilitiesPath, idx, merge.QuoteBounded(name),
+				ErrInvalidCapabilityName, hint,
+			)
+		})
+	}
+}
+
+// capabilitySpelled reports whether a name is spelled the way
+// apparmor_parser names a capability: a word (see capabilityWord) without
+// the "cap_" prefix of the kernel's constants, in any case. The merge
+// lower-cases a name, and apparmor_parser loads "chown" but not "cap_chown",
+// so "CAP_CHOWN" never loads, whatever kernel may know a capability of that
+// name later.
+func capabilitySpelled(name string) bool {
+	return capabilityWord(name) && !strings.HasPrefix(asciiLower(name), "cap_")
 }
 
 // capabilityWord reports whether a name is spelled the way a capability is:
@@ -869,194 +1056,131 @@ func capabilityWord(name string) bool {
 	return true
 }
 
-// visitPathLists calls visit for every list of paths in the profile, named
-// after its field.
-func visitPathLists(profile *Profile, visit func(context string, paths []string)) {
-	if profile.Executable != nil {
-		visit("AllowedExecutables", profile.Executable.AllowedExecutables)
-		visit("AllowedLibraries", profile.Executable.AllowedLibraries)
-	}
+// rejectInvalidGlobs reports patterns apparmor_parser rejects or loads with
+// another meaning than they spell, and glob patterns that exceed the
+// matcher's limits, which never match. It runs on normalized patterns, the
+// form the merge matches, so it agrees with Intersect on what is dropped. A
+// pattern over the limits is left out of the message, since it has over 100
+// alternatives. A cache made by newKeyCache compiles nothing, so there a
+// pattern left uncompiled is one still to be compiled rather than one past
+// the compile budget, and is not reported.
+func (check *validator) rejectInvalidGlobs(context string, paths []string) {
+	check.reject(context, paths, func(pattern string) bool {
+		matcher := check.matchers.matcher(pattern)
 
-	if profile.Filesystem != nil {
-		visit("ReadOnlyPaths", profile.Filesystem.ReadOnlyPaths)
-		visit("WriteOnlyPaths", profile.Filesystem.WriteOnlyPaths)
-		visit("ReadWritePaths", profile.Filesystem.ReadWritePaths)
-	}
+		return matcher.status == globInvalid || matcher.misleading()
+	}, ErrInvalidGlob, showQuoted)
+
+	check.reject(context, paths, func(pattern string) bool {
+		matcher := check.matchers.matcher(pattern)
+
+		tooComplex := matcher.status == globTooComplex ||
+			matcher.status == globUncompiled && !check.matchers.keysOnly
+
+		return tooComplex && !matcher.misleading()
+	}, ErrGlobTooComplex, showNothing)
 }
 
-// validateGlobStatus reports patterns apparmor_parser rejects and glob
-// patterns that exceed the matcher's limits, both of which never match. It
-// runs on normalized patterns, the form the merge matches, so it agrees with
-// Intersect on what is dropped. A pattern over the limits is left out of the
-// message, since it has over 100 alternatives.
-func validateGlobStatus(context string, paths []string) []error {
-	invalid := rejectPaths(context, paths, func(pattern string) bool {
-		return matcherFor(pattern).status == globInvalid
-	}, ErrInvalidGlob, true)
-
-	tooComplex := rejectPaths(context, paths, func(pattern string) bool {
-		return matcherFor(pattern).status == globTooComplex
-	}, ErrGlobTooComplex, false)
-
-	return append(invalid, tooComplex...)
-}
-
-func validateEmptyPaths(context string, paths []string) []error {
-	return rejectPaths(context, paths, func(path string) bool {
-		return path == ""
-	}, ErrEmptyPath, false)
-}
-
-// validateRawPaths checks a profile for empty and oversized paths as the
-// caller wrote them, before a merge normalizes them, so that no
-// normalization work is spent on an oversized path. Validate reports both
-// again on the normalized profile, where neither can appear anymore.
-func validateRawPaths(profile *Profile) error {
-	if profile == nil {
-		return ErrNilProfile
-	}
-
-	err := validatePathLengths(profile)
-	if err != nil {
-		return err
-	}
-
-	var errs []error
-
-	visitPathLists(profile, func(context string, paths []string) {
-		errs = append(errs, validateEmptyPaths(context, paths)...)
-	})
-
-	return merge.JoinLimited(errs...)
-}
-
-// validateFilesystemPaths reports the paths listed in more than one
-// category. Paths are compared by the rule they spell, not by their text, so
-// that two spellings of one path are the pair of rules they are to
-// apparmor_parser (see keyForPath). A path one category lists twice is left
-// to validateDuplicatePathsInCategory.
-func validateFilesystemPaths(rules *FilesystemRules) error {
-	seen := make(map[pathKey]string)
-
-	var errs []error
-
-	for _, path := range rules.ReadOnlyPaths {
-		seen[keyForPath(path)] = "ReadOnlyPaths"
-	}
-
-	for _, category := range []struct {
-		name  string
-		paths []string
+// filesystemDuplicates reports the paths listed in more than one category
+// and, with listDuplicates, the paths one category lists twice. Paths are
+// compared by the rule they spell, not by their text, so that two spellings
+// of one path are the pair of rules they are to apparmor_parser (see
+// pathKey). They are compared normalized, as the merge compares them,
+// and reported as the caller wrote them, at the caller's index.
+func (check *validator) filesystemDuplicates(
+	rules, normalized *FilesystemRules, listDuplicates bool,
+) {
+	categories := []struct {
+		name            string
+		raw, normalized []string
 	}{
-		{"WriteOnlyPaths", rules.WriteOnlyPaths},
-		{"ReadWritePaths", rules.ReadWritePaths},
-	} {
-		for _, path := range category.paths {
-			key := keyForPath(path)
+		{readOnlyPathsPath, rules.ReadOnlyPaths, normalized.ReadOnlyPaths},
+		{writeOnlyPathsPath, rules.WriteOnlyPaths, normalized.WriteOnlyPaths},
+		{readWritePathsPath, rules.ReadWritePaths, normalized.ReadWritePaths},
+	}
 
-			if earlier, ok := seen[key]; ok && earlier != category.name {
-				errs = append(errs, fmt.Errorf(
-					"path %s in both %s and %s: %w",
-					merge.QuoteBounded(path), earlier, category.name,
-					ErrDuplicatePath,
-				))
+	// Each path is mapped to the last entry that lists it, which is the
+	// one a later category's entry is reported against.
+	type entry struct {
+		category string
+		idx      int
+	}
+
+	seen := make(map[pathKey]entry)
+
+	for idx, path := range categories[0].normalized {
+		seen[check.matchers.key(path)] = entry{category: categories[0].name, idx: idx}
+	}
+
+	for _, category := range categories[1:] {
+		for idx, path := range category.normalized {
+			key := check.matchers.key(path)
+
+			if earlier, ok := seen[key]; ok && earlier.category != category.name {
+				check.report.Report(func() error {
+					return fmt.Errorf(
+						"%s[%d]: %s: %w (also at %s[%d])",
+						category.name, idx, merge.QuoteBounded(category.raw[idx]),
+						ErrDuplicatePathAcrossCategories, earlier.category, earlier.idx,
+					)
+				})
 			}
 
-			seen[key] = category.name
+			seen[key] = entry{category: category.name, idx: idx}
 		}
 	}
 
-	return merge.JoinLimited(errs...)
+	if !listDuplicates {
+		return
+	}
+
+	for _, category := range categories {
+		check.listDuplicates(
+			category.name, category.raw, category.normalized, ErrDuplicatePathInList,
+		)
+	}
 }
 
-func validateDuplicatePathsInCategory(rules *FilesystemRules) error {
-	roErrs := validateDuplicatesInSlice(
-		"ReadOnlyPaths", rules.ReadOnlyPaths, ErrDuplicatePathInCategory,
-	)
-	woErrs := validateDuplicatesInSlice(
-		"WriteOnlyPaths", rules.WriteOnlyPaths, ErrDuplicatePathInCategory,
-	)
-	rwErrs := validateDuplicatesInSlice(
-		"ReadWritePaths", rules.ReadWritePaths, ErrDuplicatePathInCategory,
-	)
-
-	errs := make([]error, 0, len(roErrs)+len(woErrs)+len(rwErrs))
-	errs = append(errs, roErrs...)
-	errs = append(errs, woErrs...)
-	errs = append(errs, rwErrs...)
-
-	return merge.JoinLimited(errs...)
-}
-
-func validateEmptyCapabilities(caps []string) error {
-	var errs []error
-
+func (check *validator) emptyCapabilities(caps []string) {
 	for idx, capability := range caps {
 		if capability == "" {
-			errs = append(errs, fmt.Errorf(
-				"AllowedCapabilities[%d]: %w", idx, ErrEmptyCapability,
-			))
+			check.report.Report(func() error {
+				return fmt.Errorf("%s[%d]: %w", allowedCapabilitiesPath, idx, ErrEmptyCapability)
+			})
 		}
 	}
-
-	return merge.JoinLimited(errs...)
 }
 
-func validateDuplicateCapabilities(caps []string) error {
-	seen := make(map[string]struct{}, len(caps))
+func (check *validator) duplicateCapabilities(caps []string) {
+	merge.ReportDuplicateValues(&check.report, allowedCapabilitiesPath, caps,
+		func(idx int) string { return asciiLower(caps[idx]) }, ErrDuplicateCapability)
+}
 
-	var errs []error
-
+// capabilityNames reports the names outside the known set. A name that is
+// empty or not spelled as a capability, "cap_" prefix included, is left
+// out, since structure and
+// capabilitySpelling have reported it already, the latter matching
+// ErrUnknownCapability too.
+func (check *validator) capabilityNames(caps []string) {
 	for idx, name := range caps {
-		upper := asciiUpper(name)
-		if _, ok := seen[upper]; ok {
-			errs = append(errs, fmt.Errorf(
-				"AllowedCapabilities[%d]: %s: %w",
-				idx, merge.QuoteBounded(name), ErrDuplicateCapability,
-			))
+		if name == "" || !capabilitySpelled(name) || isKnownCapability(name) {
+			continue
 		}
 
-		seen[upper] = struct{}{}
+		check.report.Report(func() error {
+			return fmt.Errorf(
+				"%s[%d]: %s: %w",
+				allowedCapabilitiesPath, idx, merge.QuoteBounded(name), ErrUnknownCapability,
+			)
+		})
 	}
-
-	return merge.JoinLimited(errs...)
 }
 
-func validateCapabilityNames(caps []string) error {
-	var errs []error
-
-	for idx, name := range caps {
-		if name != "" && !isKnownCapability(name) {
-			errs = append(errs, fmt.Errorf(
-				"AllowedCapabilities[%d]: %s: %w",
-				idx, merge.QuoteBounded(name), ErrUnknownCapability,
-			))
-		}
-	}
-
-	return merge.JoinLimited(errs...)
-}
-
-// validateDuplicatesInSlice reports the paths of one list that spell a rule
-// an earlier path of the list already spells (see keyForPath).
-func validateDuplicatesInSlice(
-	context string, items []string, sentinel error,
-) []error {
-	seen := make(map[pathKey]struct{}, len(items))
-
-	var errs []error
-
-	for idx, item := range items {
-		key := keyForPath(item)
-
-		if _, ok := seen[key]; ok {
-			errs = append(errs, fmt.Errorf(
-				"%s[%d]: %s: %w", context, idx, merge.QuoteBounded(item), sentinel,
-			))
-		}
-
-		seen[key] = struct{}{}
-	}
-
-	return errs
+// listDuplicates reports the paths of one list that spell a rule an earlier
+// path of the list already spells (see pathKey). normalized holds the
+// paths of raw normalized, which is what is compared, while raw is what is
+// reported.
+func (check *validator) listDuplicates(context string, raw, normalized []string, sentinel error) {
+	merge.ReportDuplicateValues(&check.report, context, raw,
+		func(idx int) pathKey { return check.matchers.key(normalized[idx]) }, sentinel)
 }

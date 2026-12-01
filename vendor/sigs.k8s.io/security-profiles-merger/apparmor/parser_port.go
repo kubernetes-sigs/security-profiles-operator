@@ -17,6 +17,7 @@ limitations under the License.
 package apparmor
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -264,29 +265,32 @@ func filterRawSlashes(path string) string {
 		return filterSlashes(path)
 	}
 
-	units := rawUnits(path)
-
 	var builder strings.Builder
 
 	builder.Grow(len(path))
 
-	start := 0
+	pos := 0
 
-	if len(units) >= 2 && units[0].slash && units[1].slash &&
-		(len(units) == 2 || !units[2].slash) {
-		builder.WriteString(path[:units[1].end])
+	if first := nextRawUnit(path, 0); first.slash && first.end < len(path) {
+		if second := nextRawUnit(path, first.end); second.slash &&
+			(second.end == len(path) || !nextRawUnit(path, second.end).slash) {
+			builder.WriteString(path[:second.end])
 
-		start = 2
+			pos = second.end
+		}
 	}
 
 	seenSlash := false
 
-	for _, current := range units[start:] {
+	for pos < len(path) {
+		current := nextRawUnit(path, pos)
+
 		if !current.slash || !seenSlash {
 			builder.WriteString(path[current.start:current.end])
 		}
 
 		seenSlash = current.slash
+		pos = current.end
 	}
 
 	return builder.String()
@@ -300,25 +304,19 @@ type rawUnit struct {
 	slash bool
 }
 
-// rawUnits splits a path into the units decodeEscapes reads it as.
-func rawUnits(path string) []rawUnit {
-	units := make([]rawUnit, 0, len(path))
-
-	for pos := 0; pos < len(path); {
-		if path[pos] == '\\' && pos+1 < len(path) {
-			if val, end, ok := escapeSequence(path, pos+1, ""); ok {
-				units = append(units, rawUnit{start: pos, end: end, slash: val == '/'})
-				pos = end
-
-				continue
-			}
+// nextRawUnit returns the unit decodeEscapes reads at pos, which is inside
+// the path. filterRawSlashes reads the units one at a time rather than
+// splitting the path into a slice of them first, which would cost several
+// times the length of a path a profile chooses, and Diff normalizes paths
+// of any length.
+func nextRawUnit(path string, pos int) rawUnit {
+	if path[pos] == '\\' && pos+1 < len(path) {
+		if val, end, ok := escapeSequence(path, pos+1, ""); ok {
+			return rawUnit{start: pos, end: end, slash: val == '/'}
 		}
-
-		units = append(units, rawUnit{start: pos, end: pos + 1, slash: path[pos] == '/'})
-		pos++
 	}
 
-	return units
+	return rawUnit{start: pos, end: pos + 1, slash: path[pos] == '/'}
 }
 
 // conversion is the result of convertPattern.
@@ -337,6 +335,14 @@ type conversion struct {
 	// directly after a "/", which makes the pattern the expansion of its
 	// literal prefix.
 	starStarOnly bool
+	// escapedNegation reports a class whose first member is an escaped
+	// "^", as in `[\^x]`, `[\x5ex]` or `[\136x]`. processunquoted keeps
+	// the escape, convert_aaregex_to_pcre drops the backslash inside a
+	// class, and libapparmor_re reads the "^" that is left as negating the
+	// class: the pattern says "^ or x" and loads as any byte but x,
+	// including "/". The port models the negation, so the pattern matches
+	// what it loads as, and the validators report it.
+	escapedNegation bool
 }
 
 // converter holds the state of convert_aaregex_to_pcre.
@@ -378,23 +384,9 @@ type converter struct {
 // ValidateArtifact and ValidateStrict report it.
 func convertPattern(pattern string) conversion {
 	conv := converter{
-		pattern:          pattern,
-		regex:            strings.Builder{},
-		escaped:          false,
-		grouping:         0,
-		counts:           [maxAltDepth]int{},
-		inClass:          false,
-		classOpen:        0,
-		firstGlob:        -1,
-		globs:            0,
-		trailingStarStar: false,
-		result: conversion{
-			regex:        "",
-			kind:         kindInvalid,
-			literalEnd:   0,
-			alternatives: 0,
-			starStarOnly: false,
-		},
+		pattern:   pattern,
+		firstGlob: -1,
+		result:    conversion{kind: kindInvalid},
 	}
 	conv.regex.Grow(len(pattern))
 
@@ -476,6 +468,8 @@ func (conv *converter) literal(pos int, escaped bool) int {
 	case char == '^' || char == '$':
 		if !conv.inClass {
 			conv.regex.WriteByte('\\')
+		} else if escaped && char == '^' && conv.regex.Len() == conv.classOpen+1 {
+			conv.result.escapedNegation = true
 		}
 
 		conv.regex.WriteByte(char)
@@ -688,13 +682,13 @@ func lexRegex(regex string, pos int) (regexToken, int, bool) {
 	case '\\':
 		val, end, ok := escapeSequence(regex, pos+1, lexerEscapes)
 		if !ok {
-			return regexToken{char: 0, special: false}, pos, false
+			return regexToken{}, pos, false
 		}
 
-		return regexToken{char: val, special: false}, end, true
+		return regexToken{char: val}, end, true
 	}
 
-	return regexToken{char: char, special: false}, pos + 1, true
+	return regexToken{char: char}, pos + 1, true
 }
 
 // literalBytes returns the bytes a regex made of literal tokens denotes.
@@ -728,7 +722,7 @@ type regexParser struct {
 // translateRegex translates a libapparmor_re regex into Go syntax, or
 // reports false when libapparmor_re would fail to parse it.
 func translateRegex(regex string) (string, bool) {
-	parser := regexParser{regex: regex, pos: 0, out: strings.Builder{}}
+	parser := regexParser{regex: regex}
 	parser.out.Grow(len(regex))
 
 	if !parser.alternation() || parser.pos != len(regex) {
@@ -742,7 +736,7 @@ func translateRegex(regex string) (string, bool) {
 // of the regex or on a lexer error.
 func (parser *regexParser) peek() (regexToken, int, bool) {
 	if parser.pos >= len(parser.regex) {
-		return regexToken{char: 0, special: false}, parser.pos, false
+		return regexToken{}, parser.pos, false
 	}
 
 	return lexRegex(parser.regex, parser.pos)
@@ -811,14 +805,14 @@ func (parser *regexParser) term() bool {
 	parser.pos = end
 
 	if !token.special {
-		parser.out.WriteString(byteFragment(token.char))
+		writeByteFragment(&parser.out, token.char)
 
 		return true
 	}
 
 	switch token.char {
 	case '^', '-', ']':
-		parser.out.WriteString(byteFragment(token.char))
+		writeByteFragment(&parser.out, token.char)
 
 		return true
 	case '[':
@@ -960,7 +954,7 @@ func (parser *regexParser) closeClass(members *[byteValues]bool, negated bool) b
 
 	parser.pos++
 
-	parser.out.WriteString(classFragment(members, negated))
+	writeClassFragment(&parser.out, members, negated)
 
 	return true
 }
@@ -968,15 +962,17 @@ func (parser *regexParser) closeClass(members *[byteValues]bool, negated bool) b
 // neverMatchFragment is a Go regex fragment that matches nothing.
 const neverMatchFragment = `[^\x00-\x{10FFFF}]`
 
-// classFragment renders a byte set as a Go character class over the runes
-// 0 to 255. A negated libapparmor_re class matches every byte outside the
-// set.
-func classFragment(members *[byteValues]bool, negated bool) string {
-	var builder strings.Builder
+// writeClassFragment renders a byte set as a Go character class over the
+// runes 0 to 255. A negated libapparmor_re class matches every byte outside
+// the set.
+func writeClassFragment(out *strings.Builder, members *[byteValues]bool, negated bool) {
+	if !slices.Contains(members[:], !negated) {
+		out.WriteString(neverMatchFragment)
 
-	builder.WriteByte('[')
+		return
+	}
 
-	empty := true
+	out.WriteByte('[')
 
 	for low := 0; low < byteValues; {
 		if members[low] == negated {
@@ -990,48 +986,47 @@ func classFragment(members *[byteValues]bool, negated bool) string {
 			high++
 		}
 
-		empty = false
-
-		builder.WriteString(runeEscape(byte(low)))
+		writeRuneEscape(out, byte(low))
 
 		if high > low {
-			builder.WriteByte('-')
-			builder.WriteString(runeEscape(byte(high)))
+			out.WriteByte('-')
+			writeRuneEscape(out, byte(high))
 		}
 
 		low = high + 1
 	}
 
-	if empty {
-		return neverMatchFragment
-	}
-
-	builder.WriteByte(']')
-
-	return builder.String()
+	out.WriteByte(']')
 }
 
-// runeEscape renders a byte as a Go regex rune escape.
-func runeEscape(char byte) string {
-	return `\x{` + strconv.FormatUint(uint64(char), hexBase) + `}`
+// writeRuneEscape renders a byte as a Go regex rune escape.
+func writeRuneEscape(out *strings.Builder, char byte) {
+	var digits [2]byte
+
+	out.WriteString(`\x{`)
+	out.Write(strconv.AppendUint(digits[:0], uint64(char), hexBase))
+	out.WriteByte('}')
 }
 
-// byteFragment renders a literal byte for a Go regex.
-func byteFragment(char byte) string {
+// writeByteFragment renders a literal byte for a Go regex.
+func writeByteFragment(out *strings.Builder, char byte) {
 	if char < utf8.RuneSelf && char > ' ' && char != 0x7f {
-		return quoteByte(char)
+		writeQuotedByte(out, char)
+
+		return
 	}
 
-	return runeEscape(char)
+	writeRuneEscape(out, char)
 }
 
-// quoteByte escapes a printable ASCII byte if Go's regex syntax needs it.
-func quoteByte(char byte) string {
+// writeQuotedByte writes a printable ASCII byte, escaped if Go's regex
+// syntax needs it.
+func writeQuotedByte(out *strings.Builder, char byte) {
 	if strings.IndexByte(`\.+*?()|[]{}^$`, char) >= 0 {
-		return `\` + string(rune(char))
+		out.WriteByte('\\')
 	}
 
-	return string(rune(char))
+	out.WriteByte(char)
 }
 
 // latin1 maps every byte of a name to the rune of the same value, which is

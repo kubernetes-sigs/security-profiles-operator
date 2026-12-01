@@ -17,27 +17,25 @@ limitations under the License.
 package apparmor
 
 import (
-	"fmt"
 	"slices"
-	"strings"
+	"strconv"
 
 	"sigs.k8s.io/security-profiles-merger/internal/merge"
 	"sigs.k8s.io/security-profiles-merger/spm"
 )
 
-// ProfileDiff describes the differences between two AppArmor profiles.
+// ProfileDiff describes the differences between two AppArmor profiles. Its
+// fields and their JSON names follow those of Profile, so a diff names a
+// list the way a profile does.
 type ProfileDiff struct {
 	// Equal is true when the two profiles are equivalent after
-	// normalization: paths normalized, capability names upper-cased,
+	// normalization: paths normalized, capability names lower-cased,
 	// duplicates removed, and omitted sections compared as the empty
 	// sections they stand for (see Diff).
 	Equal bool `json:"equal"`
 
-	// Executables is set when the allowed executables differ.
-	Executables *StringSliceDiff `json:"executables,omitempty"`
-
-	// Libraries is set when the allowed libraries differ.
-	Libraries *StringSliceDiff `json:"libraries,omitempty"`
+	// Executable is set when the allowed executables or libraries differ.
+	Executable *ExecutableDiff `json:"executable,omitempty"`
 
 	// Filesystem is set when the filesystem rules differ.
 	Filesystem *FilesystemDiff `json:"filesystem,omitempty"`
@@ -46,54 +44,81 @@ type ProfileDiff struct {
 	Network *NetworkDiff `json:"network,omitempty"`
 
 	// Capabilities is set when the capabilities differ.
-	Capabilities *StringSliceDiff `json:"capabilities,omitempty"`
+	Capabilities *CapabilityDiff `json:"capability,omitempty"`
 }
 
-// IsEqual reports whether the two compared profiles are equivalent after
-// normalization, as Equal does.
-func (d ProfileDiff) IsEqual() bool { return d.Equal }
+// SliceDiff represents added and removed items in a set-like slice. It is
+// spm.SliceDiff, so a value of it is also a seccomp.SliceDiff or
+// landlock.SliceDiff of the same item type.
+type SliceDiff[T comparable] = spm.SliceDiff[T]
 
-// StringSliceDiff represents added and removed items in a string slice.
-type StringSliceDiff = spm.SliceDiff[string]
+// ExecutableDiff describes differences in the executable rules. A path only
+// one side holds is reported in that side's spelling.
+type ExecutableDiff struct {
+	// AllowedExecutables is set when the allowed executables differ.
+	AllowedExecutables *SliceDiff[string] `json:"allowedExecutables,omitempty"`
+	// AllowedLibraries is set when the allowed libraries differ.
+	AllowedLibraries *SliceDiff[string] `json:"allowedLibraries,omitempty"`
+}
 
-// FilesystemDiff describes differences in filesystem rules.
+// FilesystemDiff describes differences in filesystem rules, per category.
+// A path only one side holds is reported in that side's spelling.
 type FilesystemDiff struct {
-	ReadOnly  *StringSliceDiff `json:"readOnly,omitempty"`
-	WriteOnly *StringSliceDiff `json:"writeOnly,omitempty"`
-	ReadWrite *StringSliceDiff `json:"readWrite,omitempty"`
+	// ReadOnlyPaths is set when the read-only paths differ.
+	ReadOnlyPaths *SliceDiff[string] `json:"readOnlyPaths,omitempty"`
+	// WriteOnlyPaths is set when the write-only paths differ.
+	WriteOnlyPaths *SliceDiff[string] `json:"writeOnlyPaths,omitempty"`
+	// ReadWritePaths is set when the read-write paths differ.
+	ReadWritePaths *SliceDiff[string] `json:"readWritePaths,omitempty"`
 }
 
 // NetworkDiff describes differences in network rules.
 type NetworkDiff struct {
-	AllowRaw *BoolPtrDiff `json:"allowRaw,omitempty"`
-	AllowTCP *BoolPtrDiff `json:"allowTcp,omitempty"`
-	AllowUDP *BoolPtrDiff `json:"allowUdp,omitempty"`
+	// AllowRaw is set when the raw socket permission differs. A side is
+	// false where its profile sets none.
+	AllowRaw *ValueDiff[bool] `json:"allowRaw,omitempty"`
+	// Protocols is set when the TCP or UDP permission differs.
+	Protocols *AllowedProtocolsDiff `json:"allowedProtocols,omitempty"`
 }
 
-// BoolPtrDiff represents a change in an optional boolean value. Diff sets
-// both sides, since it compares an unset boolean as false.
-type BoolPtrDiff struct {
-	Left  *bool `json:"left"`
-	Right *bool `json:"right"`
+// AllowedProtocolsDiff describes differences in the permitted protocols.
+type AllowedProtocolsDiff struct {
+	// AllowTCP is set when the TCP permission differs. A side is false
+	// where its profile sets none.
+	AllowTCP *ValueDiff[bool] `json:"allowTcp,omitempty"`
+	// AllowUDP is set when the UDP permission differs. A side is false
+	// where its profile sets none.
+	AllowUDP *ValueDiff[bool] `json:"allowUdp,omitempty"`
 }
 
-// Diff compares two AppArmor profiles and returns a structured diff. Unlike
-// Intersect and Union, Diff does not validate profiles before comparing.
-//
-// Profiles are compared by what AppArmor loads from them, so a profile and
-// its merge result compare equal unless the merge changed what the profile
-// permits. Paths are compared by the rule they spell, as apparmor_parser
-// reads them: /foo//bar, /foo/bar and an escaped spelling of either are one
-// rule (while /foo/./bar, which matches nothing, is another), and an omitted
-// section or network boolean is compared as the explicit empty section or
-// false that it denies the same as, which is how Intersect writes it. A
-// profile that says nothing about raw sockets and one that forbids them are
-// therefore equal, and Diff(p, Intersect(p)) is equal unless p has glob
-// patterns that match nothing, which Intersect drops. It returns
-// ErrNilProfile if either profile is nil.
+// CapabilityDiff describes differences in the capability rules.
+type CapabilityDiff struct {
+	// AllowedCapabilities is set when the allowed capabilities differ. The
+	// names are lower-cased, as the merge returns them.
+	AllowedCapabilities *SliceDiff[string] `json:"allowedCapabilities,omitempty"`
+}
+
+// ValueDiff represents a changed value. It is [spm.ValueDiff].
+type ValueDiff[T any] = spm.ValueDiff[T]
+
+// Diff compares the rules two profiles spell, list by list, as AppArmor
+// loads them, without validating the profiles first. Paths are compared by
+// the rule they spell (/foo//bar, /foo/bar and an escaped spelling of
+// either are one rule, /foo/./bar another), and an omitted section or
+// network boolean equals the explicit empty section or false Intersect
+// writes (see the Nil and empty sections section). Diff does not compare
+// what the rules permit, so it can report a difference between profiles
+// that permit the same: a baseline listing /d/* read-write, intersected
+// with an artifact listing /d/* read-write and /d/x read-only, gives a
+// result that permits what the baseline permits, yet differs from it by
+// /d/x added to the read-only paths, which String writes as r:+/d/x. A
+// nil profile is reported as an InputError naming it (Index 0 for left, 1
+// for right) wrapping ErrNilProfile. The diff shares no memory with the
+// profiles.
 func Diff(left, right *Profile) (*ProfileDiff, error) {
-	if left == nil || right == nil {
-		return nil, ErrNilProfile
+	err := merge.RequireNonNil(left, right)
+	if err != nil {
+		return nil, err
 	}
 
 	normLeft := normalizeProfile(left)
@@ -105,18 +130,16 @@ func Diff(left, right *Profile) (*ProfileDiff, error) {
 	populateEmpty(normRight)
 
 	diff := &ProfileDiff{
-		Equal:        true,
-		Executables:  nil,
-		Libraries:    nil,
-		Filesystem:   nil,
-		Network:      nil,
-		Capabilities: nil,
+		Executable:   diffExecutables(normLeft, normRight),
+		Filesystem:   diffFilesystem(normLeft, normRight),
+		Network:      diffNetwork(normLeft, normRight),
+		Capabilities: diffCapabilities(normLeft, normRight),
 	}
+	// Every field but Equal is a pointer, set only where its section
+	// differs, so the profiles are equal where none is set.
+	var unchanged ProfileDiff
 
-	diffExecutables(diff, normLeft, normRight)
-	diffFilesystem(diff, normLeft, normRight)
-	diffNetwork(diff, normLeft, normRight)
-	diffCapabilities(diff, normLeft, normRight)
+	diff.Equal = *diff == unchanged
 
 	return diff, nil
 }
@@ -124,76 +147,74 @@ func Diff(left, right *Profile) (*ProfileDiff, error) {
 // The comparisons below read sections and network booleans without checking
 // for nil: Diff runs them on profiles populateEmpty has made explicit.
 
-func diffExecutables(diff *ProfileDiff, left, right *Profile) {
+func diffExecutables(left, right *Profile) *ExecutableDiff {
 	execDiff := diffPaths(
 		left.Executable.AllowedExecutables, right.Executable.AllowedExecutables,
 	)
-	if execDiff != nil {
-		diff.Equal = false
-		diff.Executables = execDiff
+	libDiff := diffPaths(left.Executable.AllowedLibraries, right.Executable.AllowedLibraries)
+
+	if execDiff == nil && libDiff == nil {
+		return nil
 	}
 
-	libDiff := diffPaths(left.Executable.AllowedLibraries, right.Executable.AllowedLibraries)
-	if libDiff != nil {
-		diff.Equal = false
-		diff.Libraries = libDiff
-	}
+	return &ExecutableDiff{AllowedExecutables: execDiff, AllowedLibraries: libDiff}
 }
 
-func diffFilesystem(diff *ProfileDiff, left, right *Profile) {
+func diffFilesystem(left, right *Profile) *FilesystemDiff {
 	roDiff := diffPaths(left.Filesystem.ReadOnlyPaths, right.Filesystem.ReadOnlyPaths)
 	woDiff := diffPaths(left.Filesystem.WriteOnlyPaths, right.Filesystem.WriteOnlyPaths)
 	rwDiff := diffPaths(left.Filesystem.ReadWritePaths, right.Filesystem.ReadWritePaths)
 
-	if roDiff != nil || woDiff != nil || rwDiff != nil {
-		diff.Equal = false
-		diff.Filesystem = &FilesystemDiff{
-			ReadOnly:  roDiff,
-			WriteOnly: woDiff,
-			ReadWrite: rwDiff,
-		}
-	}
-}
-
-func diffNetwork(diff *ProfileDiff, left, right *Profile) {
-	networkDiff := NetworkDiff{
-		AllowRaw: diffBool(left.Network.AllowRaw, right.Network.AllowRaw),
-		AllowTCP: diffBool(left.Network.Protocols.AllowTCP, right.Network.Protocols.AllowTCP),
-		AllowUDP: diffBool(left.Network.Protocols.AllowUDP, right.Network.Protocols.AllowUDP),
-	}
-
-	if networkDiff.AllowRaw != nil || networkDiff.AllowTCP != nil || networkDiff.AllowUDP != nil {
-		diff.Equal = false
-		diff.Network = &networkDiff
-	}
-}
-
-// diffBool compares two network booleans, which populateEmpty has set, and
-// returns nil when they agree. The diff holds copies of the values.
-func diffBool(left, right *bool) *BoolPtrDiff {
-	if *left == *right {
+	if roDiff == nil && woDiff == nil && rwDiff == nil {
 		return nil
 	}
 
-	return &BoolPtrDiff{Left: merge.ClonePtr(left), Right: merge.ClonePtr(right)}
+	return &FilesystemDiff{ReadOnlyPaths: roDiff, WriteOnlyPaths: woDiff, ReadWritePaths: rwDiff}
 }
 
-func diffCapabilities(diff *ProfileDiff, left, right *Profile) {
-	capDiff := diffStringSlice(
+func diffNetwork(left, right *Profile) *NetworkDiff {
+	rawDiff := diffBool(left.Network.AllowRaw, right.Network.AllowRaw)
+	tcpDiff := diffBool(left.Network.Protocols.AllowTCP, right.Network.Protocols.AllowTCP)
+	udpDiff := diffBool(left.Network.Protocols.AllowUDP, right.Network.Protocols.AllowUDP)
+
+	if rawDiff == nil && tcpDiff == nil && udpDiff == nil {
+		return nil
+	}
+
+	network := &NetworkDiff{AllowRaw: rawDiff}
+
+	if tcpDiff != nil || udpDiff != nil {
+		network.Protocols = &AllowedProtocolsDiff{AllowTCP: tcpDiff, AllowUDP: udpDiff}
+	}
+
+	return network
+}
+
+// diffBool compares two network booleans, which populateEmpty has set, and
+// returns nil when they agree.
+func diffBool(left, right *bool) *ValueDiff[bool] {
+	return merge.NewValueDiff(*left, *right)
+}
+
+func diffCapabilities(left, right *Profile) *CapabilityDiff {
+	capDiff := merge.NewSliceDiff(
 		left.Capabilities.AllowedCapabilities, right.Capabilities.AllowedCapabilities,
 	)
-	if capDiff != nil {
-		diff.Equal = false
-		diff.Capabilities = capDiff
+	if capDiff == nil {
+		return nil
 	}
+
+	return &CapabilityDiff{AllowedCapabilities: capDiff}
 }
 
 // diffPaths compares two path lists by the rule each path spells rather than
 // by its text, as Validate and the merge do: "/etc/passwd" and an escaped
 // spelling of it are one rule, so a profile and its merge result, which
 // keeps one spelling per rule, do not differ in it. A path only one side
-// holds is reported in that side's spelling.
-func diffPaths(left, right []string) *StringSliceDiff {
+// holds is reported in that side's spelling once Diff has collapsed its
+// repeated slashes (see normalizePaths), so "//etc//passwd" is reported as
+// "/etc/passwd".
+func diffPaths(left, right []string) *SliceDiff[string] {
 	leftKeys := pathsByRule(left)
 	rightKeys := pathsByRule(right)
 
@@ -218,16 +239,16 @@ func diffPaths(left, right []string) *StringSliceDiff {
 	slices.Sort(added)
 	slices.Sort(removed)
 
-	return &StringSliceDiff{Added: added, Removed: removed}
+	return &SliceDiff[string]{Added: added, Removed: removed}
 }
 
 // pathsByRule maps the rule each path spells to the simplest spelling the
 // list holds for it.
-func pathsByRule(paths []string) map[string]string {
-	rules := make(map[string]string, len(paths))
+func pathsByRule(paths []string) map[pathKey]string {
+	rules := make(map[pathKey]string, len(paths))
 
 	for _, path := range paths {
-		key := ruleText(path)
+		key := ruleKey(path)
 		if kept, ok := rules[key]; !ok || simplestSpelling(path, kept) < 0 {
 			rules[key] = path
 		}
@@ -236,155 +257,77 @@ func pathsByRule(paths []string) map[string]string {
 	return rules
 }
 
-// ruleText identifies the rule a path spells without compiling it. Diff
-// validates nothing, so it must stay linear in what it is given: the name a
-// literal denotes, or the expression the matcher would compile for a
-// pattern, which two spellings of one pattern share and which is what
-// Validate and the merge identify it by (see keyForPath). That expression
-// spells a class by its members, so "[a-c]" and "[abc]" are one rule here as
-// they are there. A path the port rejects, or one too long for it, is
-// identified by its text.
-func ruleText(path string) string {
-	if !strings.ContainsAny(path, patternSyntax) {
-		return "l:" + filterSlashes(path)
-	}
-
-	if len(path) > maxGlobPatternLen {
-		return "t:" + path
-	}
-
-	conv := convertPattern(filterSlashes(decodeEscapes(path)))
-
-	switch conv.kind {
-	case kindLiteral:
-		return "l:" + literalBytes(conv.regex[:conv.literalEnd])
-	case kindGlob:
-		fragment, ok := translateRegex(conv.regex)
-
-		switch {
-		case !ok:
-		case path[0] != '/':
-			// A relative pattern loads no rule, so it is none an absolute
-			// pattern spells, whatever their expressions.
-			return "r:" + fragment
-		default:
-			return "g:" + fragment
-		}
-	case kindInvalid:
-	}
-
-	return "t:" + path
+// ruleKey identifies the rule a path spells as matcherCache.key does, from
+// keyAnalysis, which compiles nothing: Diff validates nothing, so it must
+// stay linear in what it is given, and the identity of a pattern does not
+// depend on whether it is compiled (see pathKey). Validate reads the same
+// analyses (see newKeyCache). That identity spells a class by its members,
+// so "[a-c]" and "[abc]" are one rule here as they are to Validate and the
+// merge.
+func ruleKey(path string) pathKey {
+	return matcherKey(path, keyAnalysis(path))
 }
 
-func diffStringSlice(left, right []string) *StringSliceDiff {
-	added, removed := merge.DiffSlice(left, right)
-	if len(added) == 0 && len(removed) == 0 {
-		return nil
-	}
-
-	return &StringSliceDiff{Added: added, Removed: removed}
-}
-
-// FormatDiff returns a human-readable representation of an AppArmor profile diff.
-func FormatDiff(diff *ProfileDiff) string {
-	if diff == nil {
-		return "Diff{<nil>}"
-	}
-
-	if diff.Equal {
+// String returns the diff as a single line, quoted and bounded as
+// Profile.String is, so that a runtime can log the diff of an artifact. It
+// has a value receiver, so a ProfileDiff and a pointer to one both
+// implement fmt.Stringer; Diff returns a non-nil diff whenever its error is
+// nil, and String panics when called through a nil pointer.
+func (d ProfileDiff) String() string {
+	if d.Equal {
 		return "Diff{equal}"
 	}
 
-	var parts []string
+	return merge.Framed("Diff{", func(out *merge.Builder, parts *merge.Joiner) {
+		if d.Executable != nil {
+			merge.WriteSliceDiff(out, parts, "exec", d.Executable.AllowedExecutables)
+			merge.WriteSliceDiff(out, parts, "lib", d.Executable.AllowedLibraries)
+		}
 
-	parts = appendExecDiffs(parts, diff)
-	parts = appendFSDiffs(parts, diff)
+		if d.Filesystem != nil {
+			merge.WriteSliceDiff(out, parts, "r", d.Filesystem.ReadOnlyPaths)
+			merge.WriteSliceDiff(out, parts, "w", d.Filesystem.WriteOnlyPaths)
+			merge.WriteSliceDiff(out, parts, "rw", d.Filesystem.ReadWritePaths)
+		}
 
-	if diff.Network != nil {
-		parts = append(parts, formatNetworkDiff(diff.Network))
-	}
+		if d.Network != nil {
+			parts.Next()
+			writeNetworkDiff(out, d.Network)
+		}
 
-	if diff.Capabilities != nil {
-		parts = append(parts, formatStringSliceDiff("caps", diff.Capabilities))
-	}
-
-	return fmt.Sprintf("Diff{%s}", strings.Join(parts, " "))
+		if d.Capabilities != nil {
+			merge.WriteSliceDiff(out, parts, "caps", d.Capabilities.AllowedCapabilities)
+		}
+	})
 }
 
-func appendExecDiffs(parts []string, diff *ProfileDiff) []string {
-	if diff.Executables != nil {
-		parts = append(parts, formatStringSliceDiff("exec", diff.Executables))
+func writeNetworkDiff(out *merge.Builder, networkDiff *NetworkDiff) {
+	out.WriteString("net:")
+
+	parts := merge.NewJoiner(out, ",")
+
+	var tcpDiff, udpDiff *ValueDiff[bool]
+	if networkDiff.Protocols != nil {
+		tcpDiff, udpDiff = networkDiff.Protocols.AllowTCP, networkDiff.Protocols.AllowUDP
 	}
 
-	if diff.Libraries != nil {
-		parts = append(parts, formatStringSliceDiff("lib", diff.Libraries))
+	for _, field := range [...]struct {
+		name string
+		diff *ValueDiff[bool]
+	}{
+		{name: "raw", diff: networkDiff.AllowRaw},
+		{name: "tcp", diff: tcpDiff},
+		{name: "udp", diff: udpDiff},
+	} {
+		if field.diff == nil {
+			continue
+		}
+
+		parts.Next()
+		out.WriteString(field.name)
+		out.WriteString(":")
+		out.WriteString(strconv.FormatBool(field.diff.Left))
+		out.WriteString("->")
+		out.WriteString(strconv.FormatBool(field.diff.Right))
 	}
-
-	return parts
-}
-
-func appendFSDiffs(parts []string, diff *ProfileDiff) []string {
-	if diff.Filesystem == nil {
-		return parts
-	}
-
-	if diff.Filesystem.ReadOnly != nil {
-		parts = append(parts, formatStringSliceDiff("r", diff.Filesystem.ReadOnly))
-	}
-
-	if diff.Filesystem.WriteOnly != nil {
-		parts = append(parts, formatStringSliceDiff("w", diff.Filesystem.WriteOnly))
-	}
-
-	if diff.Filesystem.ReadWrite != nil {
-		parts = append(parts, formatStringSliceDiff("rw", diff.Filesystem.ReadWrite))
-	}
-
-	return parts
-}
-
-func formatStringSliceDiff(prefix string, sliceDiff *StringSliceDiff) string {
-	return merge.FormatSliceDiff(prefix, *sliceDiff)
-}
-
-func formatNetworkDiff(networkDiff *NetworkDiff) string {
-	var parts []string
-
-	if networkDiff.AllowRaw != nil {
-		parts = append(parts, fmt.Sprintf(
-			"raw:%s->%s",
-			formatBoolPtrShort(networkDiff.AllowRaw.Left),
-			formatBoolPtrShort(networkDiff.AllowRaw.Right),
-		))
-	}
-
-	if networkDiff.AllowTCP != nil {
-		parts = append(parts, fmt.Sprintf(
-			"tcp:%s->%s",
-			formatBoolPtrShort(networkDiff.AllowTCP.Left),
-			formatBoolPtrShort(networkDiff.AllowTCP.Right),
-		))
-	}
-
-	if networkDiff.AllowUDP != nil {
-		parts = append(parts, fmt.Sprintf(
-			"udp:%s->%s",
-			formatBoolPtrShort(networkDiff.AllowUDP.Left),
-			formatBoolPtrShort(networkDiff.AllowUDP.Right),
-		))
-	}
-
-	return "net:" + strings.Join(parts, ",")
-}
-
-func formatBoolPtrShort(boolPtr *bool) string {
-	if boolPtr == nil {
-		return "<nil>"
-	}
-
-	if *boolPtr {
-		return "true"
-	}
-
-	return "false"
 }
