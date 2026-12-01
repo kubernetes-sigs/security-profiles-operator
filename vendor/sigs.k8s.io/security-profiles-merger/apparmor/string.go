@@ -17,139 +17,140 @@ limitations under the License.
 package apparmor
 
 import (
-	"fmt"
-	"slices"
-	"strconv"
-	"strings"
-
 	"sigs.k8s.io/security-profiles-merger/internal/merge"
 )
 
-// FormatProfile returns a human-readable representation of an AppArmor profile.
-func FormatProfile(profile *Profile) string {
-	return profile.String()
-}
-
-// String returns a human-readable representation of the profile, or
-// "Profile{<nil>}" for a nil profile, as FormatProfile does. The receiver is
-// a pointer so that calling String on a nil profile reports it rather than
-// panicking.
+// String returns the profile as a single line that is safe to log, for
+// people rather than apparmor_parser: a value holding a control character,
+// an invisible rune, a byte that is not valid UTF-8 or the punctuation of
+// the format is quoted, and the line is cut at 64 KiB, ending in
+// "... (output truncated)". A nil profile reads "Profile{<nil>}". A section
+// that lists nothing is left out, as a nil one is: both deny everything the
+// section covers.
 func (p *Profile) String() string {
 	if p == nil {
 		return "Profile{<nil>}"
 	}
 
-	var parts []string
-
-	if p.Executable != nil {
-		if s := p.Executable.String(); s != "" {
-			parts = append(parts, s)
+	return merge.Framed("Profile{", func(out *merge.Builder, parts *merge.Joiner) {
+		if p.Executable != nil && p.Executable.hasRules() {
+			parts.Next()
+			p.Executable.writeTo(out)
 		}
-	}
 
-	if p.Filesystem != nil {
-		if s := p.Filesystem.String(); s != "" {
-			parts = append(parts, s)
+		if p.Filesystem != nil && p.Filesystem.hasRules() {
+			parts.Next()
+			p.Filesystem.writeTo(out)
 		}
-	}
 
-	if p.Network != nil {
-		if s := p.Network.String(); s != "" {
-			parts = append(parts, s)
+		if p.Network != nil && p.Network.hasRules() {
+			parts.Next()
+			p.Network.writeTo(out)
 		}
-	}
 
-	if p.Capabilities != nil {
-		parts = append(parts, p.Capabilities.String())
-	}
-
-	return fmt.Sprintf("Profile{%s}", strings.Join(parts, " "))
+		if p.Capabilities != nil && len(p.Capabilities.AllowedCapabilities) > 0 {
+			parts.Next()
+			p.Capabilities.writeTo(out)
+		}
+	})
 }
 
-// String returns a human-readable representation of the executable rules.
+// String returns a human-readable representation of the executable rules,
+// quoted and bounded as Profile.String is, and the empty string for none.
 func (e ExecutableRules) String() string {
-	var parts []string
-
-	if len(e.AllowedExecutables) > 0 {
-		parts = append(parts, "exec:"+strings.Join(merge.SafeTexts(e.AllowedExecutables), ","))
-	}
-
-	if len(e.AllowedLibraries) > 0 {
-		parts = append(parts, "lib:"+strings.Join(merge.SafeTexts(e.AllowedLibraries), ","))
-	}
-
-	return strings.Join(parts, " ")
+	return merge.Render(e.writeTo)
 }
 
-// String returns a human-readable representation of the filesystem rules.
+// hasRules reports whether the section renders as anything.
+func (e ExecutableRules) hasRules() bool {
+	return len(e.AllowedExecutables) > 0 || len(e.AllowedLibraries) > 0
+}
+
+func (e ExecutableRules) writeTo(out *merge.Builder) {
+	parts := merge.NewJoiner(out, " ")
+
+	merge.WriteList(out, &parts, "exec:", e.AllowedExecutables)
+	merge.WriteList(out, &parts, "lib:", e.AllowedLibraries)
+}
+
+// String returns a human-readable representation of the filesystem rules,
+// quoted and bounded as Profile.String is, and the empty string for none.
 func (f FilesystemRules) String() string {
-	var parts []string
-
-	if len(f.ReadOnlyPaths) > 0 {
-		parts = append(parts, "r:"+strings.Join(merge.SafeTexts(f.ReadOnlyPaths), ","))
-	}
-
-	if len(f.WriteOnlyPaths) > 0 {
-		parts = append(parts, "w:"+strings.Join(merge.SafeTexts(f.WriteOnlyPaths), ","))
-	}
-
-	if len(f.ReadWritePaths) > 0 {
-		parts = append(parts, "rw:"+strings.Join(merge.SafeTexts(f.ReadWritePaths), ","))
-	}
-
-	return strings.Join(parts, " ")
+	return merge.Render(f.writeTo)
 }
 
-// String returns a human-readable representation of the network rules.
+// hasRules reports whether the section renders as anything.
+func (f FilesystemRules) hasRules() bool {
+	return len(f.ReadOnlyPaths) > 0 || len(f.WriteOnlyPaths) > 0 || len(f.ReadWritePaths) > 0
+}
+
+func (f FilesystemRules) writeTo(out *merge.Builder) {
+	parts := merge.NewJoiner(out, " ")
+
+	merge.WriteList(out, &parts, "r:", f.ReadOnlyPaths)
+	merge.WriteList(out, &parts, "w:", f.WriteOnlyPaths)
+	merge.WriteList(out, &parts, "rw:", f.ReadWritePaths)
+}
+
+// String returns a human-readable representation of the network rules, and
+// the empty string for a section that sets nothing.
 func (n NetworkRules) String() string {
-	var parts []string
+	if !n.hasRules() {
+		return ""
+	}
+
+	return merge.Render(n.writeTo)
+}
+
+// hasRules reports whether the section renders as anything: an empty one
+// renders as nothing rather than as "net:".
+func (n NetworkRules) hasRules() bool {
+	return n.AllowRaw != nil ||
+		n.Protocols != nil && (n.Protocols.AllowTCP != nil || n.Protocols.AllowUDP != nil)
+}
+
+func (n NetworkRules) writeTo(out *merge.Builder) {
+	out.WriteString("net:")
+
+	parts := merge.NewJoiner(out, ",")
 
 	if n.AllowRaw != nil {
-		parts = append(parts, formatBool("raw", *n.AllowRaw))
+		parts.Next()
+		writeBool(out, "raw", *n.AllowRaw)
 	}
 
 	if n.Protocols != nil {
 		if n.Protocols.AllowTCP != nil {
-			parts = append(parts, formatBool("tcp", *n.Protocols.AllowTCP))
+			parts.Next()
+			writeBool(out, "tcp", *n.Protocols.AllowTCP)
 		}
 
 		if n.Protocols.AllowUDP != nil {
-			parts = append(parts, formatBool("udp", *n.Protocols.AllowUDP))
+			parts.Next()
+			writeBool(out, "udp", *n.Protocols.AllowUDP)
 		}
 	}
+}
 
-	if len(parts) == 0 {
+func writeBool(out *merge.Builder, name string, val bool) {
+	if !val {
+		out.WriteString("!")
+	}
+
+	out.WriteString(name)
+}
+
+// String returns a human-readable representation of the capability rules,
+// quoted and bounded as Profile.String is, and the empty string for none.
+func (c CapabilityRules) String() string {
+	if len(c.AllowedCapabilities) == 0 {
 		return ""
 	}
 
-	return "net:" + strings.Join(parts, ",")
+	return merge.Render(c.writeTo)
 }
 
-func formatBool(name string, val bool) string {
-	if val {
-		return name
-	}
-
-	return "!" + name
-}
-
-// emptyCapabilities is how an empty capability list reads.
-const emptyCapabilities = "none"
-
-// String returns a human-readable representation of the capability rules.
-// An empty list reads "none", so a capability spelled that way is quoted,
-// which keeps a profile naming it apart from one granting nothing.
-func (c CapabilityRules) String() string {
-	if len(c.AllowedCapabilities) == 0 {
-		return "caps:" + emptyCapabilities
-	}
-
-	names := slices.Clone(merge.SafeTexts(c.AllowedCapabilities))
-	for idx, name := range names {
-		if name == emptyCapabilities {
-			names[idx] = strconv.Quote(name)
-		}
-	}
-
-	return "caps:" + strings.Join(names, ",")
+func (c CapabilityRules) writeTo(out *merge.Builder) {
+	out.WriteString("caps:")
+	merge.WriteTexts(out, c.AllowedCapabilities, ",")
 }

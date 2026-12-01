@@ -52,7 +52,7 @@ require (
 	k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab
 	oras.land/oras-go/v2 v2.7.0
 	sigs.k8s.io/controller-runtime v0.25.3
-	sigs.k8s.io/security-profiles-merger v0.7.1
+	sigs.k8s.io/security-profiles-merger v0.8.0
 	sigs.k8s.io/yaml v1.6.0
 )
 
