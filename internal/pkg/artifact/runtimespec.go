@@ -66,11 +66,13 @@ func (a *Artifact) runtimeSpecSeccompProfile(
 // validateRuntimeSpec runs the validation container runtimes apply to a
 // KEP-6061 artifact and fails on content they reject, unless skip is set, in
 // which case the findings are only logged. The size limit is runtime
-// configuration rather than part of the format and only warns.
+// configuration rather than part of the format and only warns. The artifact
+// is platform independent, so it is validated for a node of any architecture
+// rather than the one pushing it.
 func (a *Artifact) validateRuntimeSpec(
 	runtimeSpec *specs.LinuxSeccomp, content []byte, path string, skip bool,
 ) error {
-	if err := seccomp.ValidateArtifact(runtimeSpec); err != nil {
+	if err := seccomp.ForAnyArch().ValidateArtifact(runtimeSpec); err != nil {
 		if !skip {
 			return fmt.Errorf(
 				"profile %s: %w", path, errors.Join(ErrRuntimeRestrictions, err),

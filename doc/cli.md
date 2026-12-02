@@ -552,8 +552,10 @@ Content that container runtimes reject fails the push, checked with the same
 `ValidateArtifact` from the
 [merge library](https://github.com/kubernetes-sigs/security-profiles-merger)
 that runtimes run: the listener fields, `SCMP_ACT_NOTIFY`, more than 128 rule
-entries for one syscall, and unknown architectures, flags or argument
-operators. `--disable-artifact-validation` pushes such a profile anyway, which
+entries for one syscall, architectures of both byte orders in one profile,
+and unknown architectures, flags or argument operators. The check does not
+depend on the architecture of the machine pushing the profile.
+`--disable-artifact-validation` pushes such a profile anyway, which
 exists for publishing test fixtures that runtimes are expected to reject.
 Profiles above 1 MiB only produce a warning, because the size limit is a
 runtime default rather than part of the format.

@@ -1802,7 +1802,7 @@ func TestValidateRuntimeSpec(t *testing.T) {
 				DefaultAction:    specs.ActErrno,
 				ListenerMetadata: "meta",
 			},
-			wantErr: seccomp.ErrListenerNotAllowed,
+			wantErr: seccomp.ErrListenerMetadataWithoutPath,
 		},
 		{
 			name: "notify as default action",
@@ -1827,7 +1827,7 @@ func TestValidateRuntimeSpec(t *testing.T) {
 				DefaultAction: specs.ActErrno,
 				Syscalls:      manyEntriesFor("openat"),
 			},
-			wantErr: seccomp.ErrTooManyEntries,
+			wantErr: seccomp.ErrTooManyEntriesPerSyscall,
 		},
 		{
 			name: "unknown architecture",
@@ -1836,6 +1836,21 @@ func TestValidateRuntimeSpec(t *testing.T) {
 				Architectures: []specs.Arch{"SCMP_ARCH_BOGUS"},
 			},
 			wantErr: seccomp.ErrUnknownArch,
+		},
+		{
+			name: "architecture of either byte order",
+			runtimeSpec: &specs.LinuxSeccomp{
+				DefaultAction: specs.ActErrno,
+				Architectures: []specs.Arch{specs.ArchS390X},
+			},
+		},
+		{
+			name: "architectures of both byte orders",
+			runtimeSpec: &specs.LinuxSeccomp{
+				DefaultAction: specs.ActErrno,
+				Architectures: []specs.Arch{specs.ArchS390X, specs.ArchX86_64},
+			},
+			wantErr: seccomp.ErrMixedByteOrder,
 		},
 		{
 			name: "validation disabled logs instead of failing",
