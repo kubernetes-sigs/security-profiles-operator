@@ -72,26 +72,34 @@ func TestUnionSyscalls(t *testing.T) {
 				{
 					Names:  []string{"a", "b", "c"},
 					Action: seccompprofileapi.ActAllow,
-					Args:   []seccompprofileapi.Arg{{Index: ptr.To[int32](1), Value: 2}},
+					Args: []seccompprofileapi.Arg{
+						{Index: ptr.To[int32](1), Value: 2, Op: seccompprofileapi.OpEqualTo},
+					},
 				},
 			},
 			appliedSyscalls: []seccompprofileapi.Syscall{
 				{
 					Names:  []string{"a", "b", "c"},
 					Action: seccompprofileapi.ActAllow,
-					Args:   []seccompprofileapi.Arg{{Index: ptr.To[int32](2), Value: 3}},
+					Args: []seccompprofileapi.Arg{
+						{Index: ptr.To[int32](2), Value: 3, Op: seccompprofileapi.OpEqualTo},
+					},
 				},
 			},
 			want: []seccompprofileapi.Syscall{
 				{
 					Names:  []string{"a", "b", "c"},
 					Action: seccompprofileapi.ActAllow,
-					Args:   []seccompprofileapi.Arg{{Index: ptr.To[int32](1), Value: 2}},
+					Args: []seccompprofileapi.Arg{
+						{Index: ptr.To[int32](1), Value: 2, Op: seccompprofileapi.OpEqualTo},
+					},
 				},
 				{
 					Names:  []string{"a", "b", "c"},
 					Action: seccompprofileapi.ActAllow,
-					Args:   []seccompprofileapi.Arg{{Index: ptr.To[int32](2), Value: 3}},
+					Args: []seccompprofileapi.Arg{
+						{Index: ptr.To[int32](2), Value: 3, Op: seccompprofileapi.OpEqualTo},
+					},
 				},
 			},
 		},
@@ -156,6 +164,44 @@ func TestUnionSyscalls(t *testing.T) {
 			want: []seccompprofileapi.Syscall{
 				{Names: []string{"a", "b", "c", "d"}, Action: seccompprofileapi.ActAllow},
 				{Names: []string{"x", "y", "z"}, Action: seccompprofileapi.ActLog},
+			},
+		},
+		{
+			name: "KillProcessKeptWhereNothingAllows",
+			baseSyscalls: []seccompprofileapi.Syscall{
+				{
+					Names:  []string{"a", "b"},
+					Action: seccompprofileapi.ActKillProcess,
+				},
+			},
+			appliedSyscalls: []seccompprofileapi.Syscall{
+				{
+					Names:  []string{"b", "c"},
+					Action: seccompprofileapi.ActAllow,
+				},
+			},
+			want: []seccompprofileapi.Syscall{
+				{Names: []string{"b", "c"}, Action: seccompprofileapi.ActAllow},
+				{Names: []string{"a"}, Action: seccompprofileapi.ActKillProcess},
+			},
+		},
+		{
+			name: "Notify",
+			baseSyscalls: []seccompprofileapi.Syscall{
+				{
+					Names:  []string{"a"},
+					Action: seccompprofileapi.ActNotify,
+				},
+			},
+			appliedSyscalls: []seccompprofileapi.Syscall{
+				{
+					Names:  []string{"b"},
+					Action: seccompprofileapi.ActAllow,
+				},
+			},
+			want: []seccompprofileapi.Syscall{
+				{Names: []string{"a"}, Action: seccompprofileapi.ActNotify},
+				{Names: []string{"b"}, Action: seccompprofileapi.ActAllow},
 			},
 		},
 	}

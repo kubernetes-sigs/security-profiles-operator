@@ -183,6 +183,34 @@ func TestUnionAppArmor(t *testing.T) {
 			[]string{"/proc/@{pid}/attr/current"}, got.Filesystem.ReadWritePaths)
 	})
 
+	t.Run("deprecated ptrace rules are merged by their text", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := UnionAppArmor(
+			&apparmorprofileapi.AppArmorAbstract{
+				Executable: &apparmorprofileapi.AppArmorExecutablesRules{
+					AllowedExecutables: []string{"/bin/sh", "ptrace (trace),"},
+				},
+				Filesystem: &apparmorprofileapi.AppArmorFsRules{
+					ReadOnlyPaths: []string{"/etc/passwd", "ptrace (read),"},
+				},
+			},
+			&apparmorprofileapi.AppArmorAbstract{
+				Filesystem: &apparmorprofileapi.AppArmorFsRules{
+					ReadOnlyPaths: []string{"ptrace (read), # comment", "ptrace (read),"},
+				},
+			},
+		)
+		require.NoError(t, err)
+		require.NotNil(t, got.Executable)
+		require.Equal(t,
+			[]string{"/bin/sh", "ptrace (trace),"}, got.Executable.AllowedExecutables)
+		require.NotNil(t, got.Filesystem)
+		require.Equal(t, []string{
+			"/etc/passwd", "ptrace (read),", "ptrace (read), # comment",
+		}, got.Filesystem.ReadOnlyPaths)
+	})
+
 	t.Run("merging with an empty profile keeps the other side", func(t *testing.T) {
 		t.Parallel()
 
@@ -252,8 +280,7 @@ func TestUnionAppArmorPtrace(t *testing.T) {
 	}
 }
 
-// The API only accepts lower case capabilities, while the merger returns them
-// upper-cased.
+// The API only accepts lower case capabilities, which the merger returns.
 func TestUnionAppArmorCapabilitiesLowerCase(t *testing.T) {
 	t.Parallel()
 

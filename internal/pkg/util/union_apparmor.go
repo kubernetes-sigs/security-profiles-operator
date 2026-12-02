@@ -33,11 +33,10 @@ import (
 //
 // The merger rejects paths referencing AppArmor variables, like the @{pid}
 // the recorder writes for /proc paths, as it cannot tell which files they
-// match. Those paths are merged here by their text instead: a path with a
-// variable never equals one without, so the merger does not need to see them.
-//
-// The merger returns capabilities upper-cased, while the API only accepts them
-// in lower case, so they are lower-cased again.
+// match, and the deprecated ptrace rules the API accepts in the lists of
+// paths, as they are no absolute paths. Those entries are merged here by their
+// text instead: they never equal a path the merger sees, so it does not need
+// to see them.
 func UnionAppArmor(
 	base, additions *apparmorprofileapi.AppArmorAbstract,
 ) (apparmorprofileapi.AppArmorAbstract, error) {
@@ -50,12 +49,6 @@ func UnionAppArmor(
 	}
 
 	result := mergerProfileToAbstract(merged)
-	if result.Capability != nil {
-		result.Capability.AllowedCapabilities = LowerCapabilities(
-			result.Capability.AllowedCapabilities,
-		)
-	}
-
 	addVariablePaths(&result, leftVariables, rightVariables)
 	result.Ptrace = unionPtrace(base.Ptrace, additions.Ptrace)
 
@@ -120,20 +113,24 @@ const (
 	fileWrite
 )
 
-// variablePaths holds the paths of a profile which reference a variable.
+// variablePaths holds the entries of a profile which are merged by their
+// text, see mergedByText.
 type variablePaths struct {
 	executables []string
 	libraries   []string
 	files       map[string]fileAccess
 }
 
-// hasVariable reports whether an AppArmor path references a variable.
-func hasVariable(path string) bool {
-	return strings.Contains(path, "@{")
+// mergedByText reports whether an entry of a list of AppArmor paths is kept
+// from the merger and merged by its text: a path referencing a variable, or a
+// deprecated ptrace rule like "ptrace (read),", which the API accepts in the
+// lists of paths and which crd2armor renders as a ptrace rule.
+func mergedByText(path string) bool {
+	return strings.Contains(path, "@{") || strings.HasPrefix(path, "ptrace")
 }
 
-// splitVariablePaths returns a copy of the profile without the paths
-// referencing a variable, and those paths.
+// splitVariablePaths returns a copy of the profile without the entries merged
+// by their text, and those entries.
 func splitVariablePaths(
 	profile *apparmorprofileapi.AppArmorAbstract,
 ) (*apparmorprofileapi.AppArmorAbstract, *variablePaths) {
@@ -149,7 +146,7 @@ func splitVariablePaths(
 
 		for _, path := range *paths {
 			switch {
-			case !hasVariable(path):
+			case !mergedByText(path):
 				kept = append(kept, path)
 			case variable != nil:
 				*variable = append(*variable, path)
@@ -175,7 +172,7 @@ func splitVariablePaths(
 	return rest, variables
 }
 
-// addVariablePaths adds the union of the paths referencing a variable to the
+// addVariablePaths adds the union of the entries merged by their text to the
 // merged profile. A file granted read access by one profile and write access
 // by the other ends up granted both.
 func addVariablePaths(
