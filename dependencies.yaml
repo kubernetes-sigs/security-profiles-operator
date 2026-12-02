@@ -847,7 +847,7 @@ dependencies:
 
   # The release the upgrade e2e test starts from when git has no tags.
   - name: spo-previous-release
-    version: 1.1.2
+    version: 1.1.3
     upstream:
       flavour: github
       url: kubernetes-sigs/security-profiles-operator
@@ -856,7 +856,7 @@ dependencies:
       match: "fallbackPreviousRelease = \"v"
 
   - name: spo-current
-    version: 1.1.3
+    version: 1.1.4-dev
     refPaths:
     - path: VERSION
       match: ^.*
