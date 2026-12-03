@@ -332,13 +332,13 @@ func TestNormalizeAppArmorProfile(t *testing.T) {
 		Spec: apparmorprofileapi.AppArmorProfileSpec{
 			Abstract: apparmorprofileapi.AppArmorAbstract{
 				Executable: &apparmorprofileapi.AppArmorExecutablesRules{
-					AllowedExecutables: []string{"z-exec", "a-exec"},
-					AllowedLibraries:   []string{"z-lib", "a-lib"},
+					AllowedExecutables: []string{"/z-exec", "/a-exec"},
+					AllowedLibraries:   []string{"/z-lib", "/a-lib"},
 				},
 				Filesystem: &apparmorprofileapi.AppArmorFsRules{
-					ReadOnlyPaths:  []string{"/z", "/a"},
-					WriteOnlyPaths: []string{"/z", "/a"},
-					ReadWritePaths: []string{"/z", "/a"},
+					ReadOnlyPaths:  []string{"/z", "/a//b"},
+					WriteOnlyPaths: []string{"/y", "/c"},
+					ReadWritePaths: []string{"/x", "/d"},
 				},
 				Capability: &apparmorprofileapi.AppArmorCapabilityRules{
 					AllowedCapabilities: []string{"sys_admin", "CHOWN", "chown"},
@@ -357,11 +357,11 @@ func TestNormalizeAppArmorProfile(t *testing.T) {
 	require.NoError(t, NormalizeProfile(profile))
 
 	a := profile.Spec.Abstract
-	require.Equal(t, []string{"a-exec", "z-exec"}, a.Executable.AllowedExecutables)
-	require.Equal(t, []string{"a-lib", "z-lib"}, a.Executable.AllowedLibraries)
-	require.Equal(t, []string{"/a", "/z"}, a.Filesystem.ReadOnlyPaths)
-	require.Equal(t, []string{"/a", "/z"}, a.Filesystem.WriteOnlyPaths)
-	require.Equal(t, []string{"/a", "/z"}, a.Filesystem.ReadWritePaths)
+	require.Equal(t, []string{"/a-exec", "/z-exec"}, a.Executable.AllowedExecutables)
+	require.Equal(t, []string{"/a-lib", "/z-lib"}, a.Executable.AllowedLibraries)
+	require.Equal(t, []string{"/a/b", "/z"}, a.Filesystem.ReadOnlyPaths)
+	require.Equal(t, []string{"/c", "/y"}, a.Filesystem.WriteOnlyPaths)
+	require.Equal(t, []string{"/d", "/x"}, a.Filesystem.ReadWritePaths)
 	require.Equal(t, []string{"chown", "sys_admin"}, a.Capability.AllowedCapabilities)
 	require.Equal(t, []apparmorprofileapi.AppArmorPtraceAccess{
 		apparmorprofileapi.AppArmorPtraceAccessRead,
@@ -381,6 +381,10 @@ func TestNormalizeAppArmorProfileMatchesMerge(t *testing.T) {
 	}
 
 	base := newProfile(apparmorprofileapi.AppArmorAbstract{
+		Filesystem: &apparmorprofileapi.AppArmorFsRules{
+			// The merger spells it /a/b.
+			ReadOnlyPaths: []string{"/a//b"},
+		},
 		Capability: &apparmorprofileapi.AppArmorCapabilityRules{
 			AllowedCapabilities: []string{"sys_admin", "chown"},
 		},
@@ -411,6 +415,60 @@ func TestNormalizeAppArmorProfileMatchesMerge(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, NormalizeProfile(merged))
 	require.Equal(t, normalizedBase, merged)
+}
+
+// A merged seccomp profile equals its normalized base when the base already
+// kills on every syscall the other profile does, so that spoc merge --check
+// reports no difference.
+func TestNormalizeSeccompProfileMatchesMerge(t *testing.T) {
+	t.Parallel()
+
+	newProfile := func(syscalls ...seccompprofile.Syscall) *seccompprofile.SeccompProfile {
+		return &seccompprofile.SeccompProfile{
+			Spec: seccompprofile.SeccompProfileSpec{
+				DefaultAction: seccompprofile.ActErrno,
+				Syscalls:      syscalls,
+			},
+		}
+	}
+
+	for _, tc := range []struct {
+		name        string
+		base, other *seccompprofile.SeccompProfile
+	}{
+		{
+			name: "kill process on the same syscalls",
+			base: newProfile(
+				seccompprofile.Syscall{Names: []string{"x", "y"}, Action: seccompprofile.ActKillProcess},
+				seccompprofile.Syscall{Names: []string{"read"}, Action: seccompprofile.ActAllow},
+			),
+			other: newProfile(
+				seccompprofile.Syscall{Names: []string{"y"}, Action: seccompprofile.ActKillProcess},
+			),
+		},
+		{
+			// Killing the thread is less restrictive, which a union keeps.
+			name: "kill thread where the other kills the process",
+			base: newProfile(
+				seccompprofile.Syscall{Names: []string{"x"}, Action: seccompprofile.ActKillThread},
+			),
+			other: newProfile(
+				seccompprofile.Syscall{Names: []string{"x"}, Action: seccompprofile.ActKillProcess},
+			),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			normalizedBase := tc.base.DeepCopy()
+			require.NoError(t, NormalizeProfile(normalizedBase))
+
+			merged, err := MergeProfiles([]client.Object{tc.base, tc.other})
+			require.NoError(t, err)
+			require.NoError(t, NormalizeProfile(merged))
+			require.Equal(t, normalizedBase, merged)
+		})
+	}
 }
 
 func TestNormalizeCheckIdempotent(t *testing.T) {

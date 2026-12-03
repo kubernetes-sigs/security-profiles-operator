@@ -44,11 +44,16 @@ func (sp *mergeableAppArmorProfile) merge(other mergeableProfile) error {
 		return fmt.Errorf("merge apparmor profiles: %w", err)
 	}
 
-	sp.Spec.Abstract.Executable = merged.Executable
-	sp.Spec.Abstract.Filesystem = merged.Filesystem
-	sp.Spec.Abstract.Network = merged.Network
-	sp.Spec.Abstract.Capability = merged.Capability
-	sp.Spec.Abstract.Ptrace = merged.Ptrace
+	setAppArmorRules(&sp.Spec.Abstract, &merged)
 
 	return nil
+}
+
+// setAppArmorRules sets the rules UnionAppArmor merges from rules.
+func setAppArmorRules(abstract, rules *apparmorprofileapi.AppArmorAbstract) {
+	abstract.Executable = rules.Executable
+	abstract.Filesystem = rules.Filesystem
+	abstract.Network = rules.Network
+	abstract.Capability = rules.Capability
+	abstract.Ptrace = rules.Ptrace
 }

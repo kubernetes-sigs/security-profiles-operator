@@ -55,23 +55,6 @@ func UnionAppArmor(
 	return result, nil
 }
 
-// LowerCapabilities returns the capabilities lower-cased, as the API accepts
-// them, sorted and without duplicates.
-func LowerCapabilities(capabilities []string) []string {
-	if capabilities == nil {
-		return nil
-	}
-
-	result := make([]string, 0, len(capabilities))
-	for _, capability := range capabilities {
-		result = append(result, strings.ToLower(capability))
-	}
-
-	slices.Sort(result)
-
-	return slices.Compact(result)
-}
-
 // unionPtrace merges the ptrace rules, which the merger does not know. Both
 // are a single rule, so a union of rules for different peers applies to every
 // peer, which allows what either of them allows.

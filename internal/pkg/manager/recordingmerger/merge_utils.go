@@ -243,15 +243,15 @@ func MergeIntoStored(stored, desired client.Object) (client.Object, error) {
 // NormalizeProfile normalizes a profile's internal representation to match
 // the format produced by the merger library. For SeccompProfiles, this
 // converts multi-name syscall entries to single-name-per-entry format.
-// For AppArmorProfiles, string slices are sorted, capabilities are
-// lower-cased as the API requires and duplicate capabilities and ptrace
-// accesses are removed.
+// AppArmorProfiles are merged with an empty profile, which gives the rules
+// the form a merge gives them: sorted paths in the spelling the merger keeps,
+// lower-cased capabilities and no duplicates.
 func NormalizeProfile(obj client.Object) error {
 	switch p := obj.(type) {
 	case *seccompprofile.SeccompProfile:
 		return normalizeSeccompProfile(p)
 	case *apparmorprofileapi.AppArmorProfile:
-		normalizeAppArmorProfile(p)
+		return normalizeAppArmorProfile(p)
 	}
 
 	return nil
@@ -269,28 +269,17 @@ func normalizeSeccompProfile(sp *seccompprofile.SeccompProfile) error {
 	return nil
 }
 
-func normalizeAppArmorProfile(ap *apparmorprofileapi.AppArmorProfile) {
-	a := &ap.Spec.Abstract
-
-	if a.Executable != nil {
-		slices.Sort(a.Executable.AllowedExecutables)
-		slices.Sort(a.Executable.AllowedLibraries)
+func normalizeAppArmorProfile(ap *apparmorprofileapi.AppArmorProfile) error {
+	normalized, err := util.UnionAppArmor(
+		&ap.Spec.Abstract, &apparmorprofileapi.AppArmorAbstract{},
+	)
+	if err != nil {
+		return fmt.Errorf("normalizing apparmor profile: %w", err)
 	}
 
-	if a.Filesystem != nil {
-		slices.Sort(a.Filesystem.ReadOnlyPaths)
-		slices.Sort(a.Filesystem.WriteOnlyPaths)
-		slices.Sort(a.Filesystem.ReadWritePaths)
-	}
+	setAppArmorRules(&ap.Spec.Abstract, &normalized)
 
-	if a.Capability != nil {
-		a.Capability.AllowedCapabilities = util.LowerCapabilities(a.Capability.AllowedCapabilities)
-	}
-
-	if a.Ptrace != nil && a.Ptrace.AllowedAccess != nil {
-		slices.Sort(a.Ptrace.AllowedAccess)
-		a.Ptrace.AllowedAccess = slices.Compact(a.Ptrace.AllowedAccess)
-	}
+	return nil
 }
 
 // SpecBaseOf returns the base spec of the profile, or an empty one for an

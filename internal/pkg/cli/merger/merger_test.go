@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/security-profiles-merger/apparmor"
 
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/artifact"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/cli/merger/mergerfakes"
@@ -208,6 +209,77 @@ spec:
 			prepare: func(_ *testing.T, mock *mergerfakes.FakeImpl) *Options {
 				mock.ReadFileReturnsOnCall(0, []byte(AppArmorBase), nil)
 				mock.ReadFileReturnsOnCall(1, []byte(AppArmorSubset), nil)
+
+				options := defaultOptions()
+				options.check = true
+
+				return options
+			},
+			assert: func(t *testing.T, mock *mergerfakes.FakeImpl, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				require.Equal(t, 0, mock.WriteFileCallCount())
+			},
+		},
+		{
+			// A path in more than one filesystem category fails the check,
+			// rather than getting widened.
+			name: "apparmor base profile with a path in two categories",
+			prepare: func(_ *testing.T, mock *mergerfakes.FakeImpl) *Options {
+				mock.ReadFileReturnsOnCall(0, []byte(`
+apiVersion: security-profiles-operator.x-k8s.io/v1
+kind: AppArmorProfile
+spec:
+  abstract:
+    filesystem:
+      readOnlyPaths:
+        - /etc/shadow
+      writeOnlyPaths:
+        - /etc/shadow
+`), nil)
+				mock.ReadFileReturnsOnCall(1, []byte(AppArmorSubset), nil)
+
+				options := defaultOptions()
+				options.check = true
+
+				return options
+			},
+			assert: func(t *testing.T, mock *mergerfakes.FakeImpl, err error) {
+				t.Helper()
+
+				require.ErrorIs(t, err, apparmor.ErrDuplicatePathAcrossCategories)
+				require.NotErrorIs(t, err, ErrBaseProfileOutdated)
+				require.Equal(t, 0, mock.WriteFileCallCount())
+			},
+		},
+		{
+			// The read only file stays read only next to the read write glob
+			// covering it, and the paths are compared in the spelling the
+			// merger keeps.
+			name: "apparmor base profile with paths in several categories is up-to-date",
+			prepare: func(_ *testing.T, mock *mergerfakes.FakeImpl) *Options {
+				mock.ReadFileReturnsOnCall(0, []byte(`
+apiVersion: security-profiles-operator.x-k8s.io/v1
+kind: AppArmorProfile
+spec:
+  abstract:
+    filesystem:
+      readOnlyPaths:
+        - /data/file
+        - /etc//passwd
+      readWritePaths:
+        - /data/**
+`), nil)
+				mock.ReadFileReturnsOnCall(1, []byte(`
+apiVersion: security-profiles-operator.x-k8s.io/v1
+kind: AppArmorProfile
+spec:
+  abstract:
+    filesystem:
+      readOnlyPaths:
+        - /etc/passwd
+`), nil)
 
 				options := defaultOptions()
 				options.check = true

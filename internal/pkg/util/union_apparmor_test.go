@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/security-profiles-merger/apparmor"
 
 	apparmorprofileapi "sigs.k8s.io/security-profiles-operator/api/apparmorprofile/v1"
 )
@@ -305,12 +306,30 @@ func TestUnionAppArmorCapabilitiesLowerCase(t *testing.T) {
 	)
 }
 
-func TestLowerCapabilities(t *testing.T) {
+// A path in more than one filesystem category fails the merge, and a path a
+// glob of another category covers stays in its category: crd2armor renders
+// deny rules for the read only and write only paths, which beat the access
+// another category grants.
+func TestUnionAppArmorCategories(t *testing.T) {
 	t.Parallel()
 
-	require.Nil(t, LowerCapabilities(nil))
-	require.Equal(t,
-		[]string{"net_admin", "netx", "sys_admin"},
-		LowerCapabilities([]string{"SYS_ADMIN", "NETX", "NET_ADMIN", "net_admin"}),
+	_, err := UnionAppArmor(&apparmorprofileapi.AppArmorAbstract{
+		Filesystem: &apparmorprofileapi.AppArmorFsRules{
+			ReadOnlyPaths:  []string{"/etc/shadow"},
+			WriteOnlyPaths: []string{"/etc/shadow"},
+		},
+	}, &apparmorprofileapi.AppArmorAbstract{})
+	require.ErrorIs(t, err, apparmor.ErrDuplicatePathAcrossCategories)
+
+	fs := &apparmorprofileapi.AppArmorFsRules{
+		ReadOnlyPaths:  []string{"/data/file"},
+		ReadWritePaths: []string{"/data/**"},
+	}
+
+	got, err := UnionAppArmor(
+		&apparmorprofileapi.AppArmorAbstract{Filesystem: fs},
+		&apparmorprofileapi.AppArmorAbstract{},
 	)
+	require.NoError(t, err)
+	require.Equal(t, fs, got.Filesystem)
 }
