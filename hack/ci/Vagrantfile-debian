@@ -10,6 +10,10 @@ Vagrant.configure("2") do |config|
   config.vm.provider :virtualbox do |v|
     v.memory = memory
     v.cpus = cpus
+    # The repository gets synced with rsync, see below, which needs neither
+    # the guest additions nor their shared folders.
+    v.check_guest_additions = false
+    v.functional_vboxsf = false
   end
 
   config.vm.provider :libvirt do |v|
@@ -21,7 +25,11 @@ Vagrant.configure("2") do |config|
     config.ssh.config = "./ssh-config"
   end
 
-  config.vm.synced_folder ".", "/vagrant"
+  # rsync copies the repository into the VM when it boots, like for Flatcar.
+  # The VirtualBox shared folder hung while mounting with the guest additions
+  # of the box, which are older than the VirtualBox of CI. The reports and
+  # diagnostics get copied out, see hack/ci/copy-from-vm.sh.
+  config.vm.synced_folder ".", "/vagrant", type: "rsync"
 
   config.vm.provision "install-dependencies", type: "shell", run: "once" do |sh|
     sh.inline = <<~SHELL

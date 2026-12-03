@@ -304,6 +304,53 @@ func TestReconcileUnusableAncestorSetsError(t *testing.T) {
 	require.True(t, strings.HasPrefix(evts[0], "Warning "+reasonCannotInstallPolicy+" "))
 }
 
+// An installed policy whose file stays the same keeps its module loaded and
+// enforced when an inherited profile becomes unusable, so its node status
+// stays installed instead of reporting an error.
+func TestReconcileInstalledPolicyIgnoresUnusableAncestor(t *testing.T) {
+	t.Parallel()
+
+	ancestor := testProfile()
+	ancestor.Name = "ancestor"
+
+	f := newReconcileFixture(t, testProfile(), nil,
+		selinuxd(t, true, http.StatusOK, `{"status": "Installed", "msg": ""}`))
+	require.NoError(t, f.client.Create(context.Background(), ancestor))
+
+	ancestorStatus, err := nodestatus.NewForProfileOnNode(ancestor, f.client, testReconcileNode)
+	require.NoError(t, err)
+	_, err = ancestorStatus.Create(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, ancestorStatus.SetNodeStatus(
+		t.Context(), secprofnodestatusapi.ProfileStateInstalled,
+	))
+
+	f.r.objectHandlerInit = func(
+		ctx context.Context, c client.Client, key types.NamespacedName, _ string,
+	) (SelinuxObjectHandler, error) {
+		oh := &inheritingFakeHandler{
+			fakeHandler: fakeHandler{sp: &selinuxprofileapi.SelinuxProfile{}},
+			ancestors:   []selinuxprofileapi.SelinuxProfileObject{ancestor},
+		}
+		err := oh.Init(ctx, c, key)
+
+		return oh, err
+	}
+
+	f.installPolicy(t)
+	f.events() // drains the events of the installation
+
+	// The ancestor fails, for example because its new type got denied.
+	require.NoError(t, ancestorStatus.SetNodeStatus(
+		t.Context(), secprofnodestatusapi.ProfileStateError,
+	))
+
+	_, err = f.r.Reconcile(context.Background(), f.request)
+	require.NoError(t, err)
+	require.Equal(t, secprofnodestatusapi.ProfileStateInstalled, f.nodeStatus(t).Status.Status)
+	require.Empty(t, f.events())
+}
+
 // The check for a conflicting system module must not be skipped because the
 // first pass returned before reaching it, and a module installed by this
 // operator must not count as conflicting after the SPOd pod got replaced.
@@ -339,15 +386,18 @@ func TestReconcileSystemModuleConflictCheck(t *testing.T) {
 	_, err = f.r.Reconcile(context.Background(), f.request)
 	require.NoError(t, err)
 	require.Equal(t, secprofnodestatusapi.ProfileStateError, f.nodeStatus(t).Status.Status)
+	require.Equal(t, "true", f.annotation(t, systemModuleConflictAnnotation))
 
 	policyFile := filepath.Join(f.r.policyDir, testReconcileProfile+".cil")
 	_, err = os.Stat(policyFile)
 	require.True(t, os.IsNotExist(err), "the system module must not be replaced")
 
-	// Once the system module is gone, the policy gets installed.
+	// Once the system module is gone, the policy gets installed, and the
+	// module in the store is the one of the profile from then on.
 	require.NoError(t, os.RemoveAll(moduleDir))
 
 	f.installPolicy(t)
+	require.Empty(t, f.annotation(t, systemModuleConflictAnnotation))
 
 	// selinuxd installs the module. A new SPOd pod starts with an empty
 	// policy directory, but the module is still ours.

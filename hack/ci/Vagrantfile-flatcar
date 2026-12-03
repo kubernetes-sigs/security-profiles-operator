@@ -37,7 +37,9 @@ Vagrant.configure("2") do |config|
   config.ssh.keep_alive = true
 
   config.vm.synced_folder ".", "/vagrant", type: "rsync"
-  config.vm.boot_timeout = 600
+  # The boot takes about a minute, the default of Vagrant leaves plenty of
+  # room within the boot time limit of hack/ci/vagrant-up.sh.
+  config.vm.boot_timeout = 300
 
   config.vm.provision "install-dependencies", type: "shell", run: "once" do |sh|
     sh.inline = <<~SHELL

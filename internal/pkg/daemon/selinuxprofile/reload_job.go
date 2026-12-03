@@ -25,6 +25,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -254,6 +255,10 @@ func (r *ReconcileSelinux) createPolicyReloadJob(
 	)
 
 	if err := r.client.Create(ctx, job); err != nil {
+		if jobRejected(err) {
+			err = fmt.Errorf("%w: %w", errReloadJobRejected, err)
+		}
+
 		return reloadJobBusy, "", fmt.Errorf("creating reload job: %w", err)
 	}
 
@@ -316,7 +321,8 @@ func (r *ReconcileSelinux) existingReloadJob(
 		// installation, which does not remove it, and the other way around.
 		case !jobFinished(job) && (sameAction || !samePolicy):
 			running = job
-		case jobCompleted(job) && !neededSince.IsZero() &&
+		// Only the job of the policy removes its module, see removesModule.
+		case !kind.removesModule && jobCompleted(job) && !neededSince.IsZero() &&
 			job.CreationTimestamp.After(neededSince.Add(reloadJobClockSkew)):
 			// The creation time is set by the API server and truncated to
 			// seconds, while neededSince is the time of the node. A job
@@ -343,6 +349,41 @@ func (r *ReconcileSelinux) existingReloadJob(
 	default:
 		return reloadJobCreated, "", nil
 	}
+}
+
+// errReloadJobRejected is returned if the API server rejected the creation of
+// the reload job itself, see jobRejected.
+var errReloadJobRejected = errors.New("reload job rejected")
+
+// jobRejected returns true if the creation of a job failed for a reason which
+// a retry does not fix on its own, like a quota or an admission policy, unlike
+// a timeout or an unavailable API server.
+func jobRejected(err error) bool {
+	return kerrors.IsForbidden(err) || kerrors.IsInvalid(err) || kerrors.IsBadRequest(err) ||
+		kerrors.IsRequestEntityTooLargeError(err) || kerrors.IsMethodNotSupported(err) ||
+		kerrors.IsUnauthorized(err) || kerrors.IsNotFound(err)
+}
+
+// reloadJobExists returns true if the reload job of the kind for the
+// generation of the profile exists on the node, finished or not.
+func (r *ReconcileSelinux) reloadJobExists(
+	ctx context.Context, sp selinuxprofileapi.SelinuxProfileObject, kind reloadKind,
+) (bool, error) {
+	jobs := &batchv1.JobList{}
+	if err := r.clientReader.List(ctx, jobs,
+		client.InNamespace(r.namespace),
+		client.MatchingLabels{
+			reloadJobLabelApp:        reloadJobApp,
+			reloadJobLabelNode:       asLabelValue(r.nodeName),
+			reloadJobLabelPolicy:     asLabelValue(sp.GetPolicyName()),
+			reloadJobLabelAction:     kind.action,
+			reloadJobLabelGeneration: strconv.FormatInt(sp.GetGeneration(), 10),
+			reloadJobLabelProfileUID: string(sp.GetUID()),
+		}); err != nil {
+		return false, fmt.Errorf("listing the %s reload jobs: %w", kind.action, err)
+	}
+
+	return len(jobs.Items) > 0, nil
 }
 
 // reloadJobClockSkew is how much the clock of the node may be behind the one
@@ -485,6 +526,22 @@ func (r *ReconcileSelinux) reloadRetryDelay(
 	return max(failures.retryAt.Sub(now), 0)
 }
 
+// reloadFailureCount returns the number of failed reload jobs of the
+// generation and the policy hash of the profile, and why the last one failed.
+func (r *ReconcileSelinux) reloadFailureCount(
+	sp selinuxprofileapi.SelinuxProfileObject, hash string,
+) (count int, reason string) {
+	r.reloadFailuresMu.Lock()
+	defer r.reloadFailuresMu.Unlock()
+
+	failures, ok := r.reloadFailures[client.ObjectKeyFromObject(sp)]
+	if !ok || !failures.of(sp, hash) {
+		return 0, ""
+	}
+
+	return failures.count, failures.reason
+}
+
 // reloadFailure returns why the reload jobs of the generation and the policy
 // hash of the profile failed, or an empty string if none did.
 func (r *ReconcileSelinux) reloadFailure(
@@ -555,6 +612,43 @@ else
 fi
 exit $exit_code`
 
+// removeModuleScript removes the module named by $POLICY_NAME from every
+// policy store which holds it at a priority of selinuxd, see
+// selinuxdModulePriorities, and reloads the SELinux policy. A module which
+// got removed since is no error, see removeModuleReload.
+var removeModuleScript = `found=""
+for dir in ` + selinuxdModuleGlobs() + `; do
+    if [ -d "$dir" ]; then
+        found=1
+        priority=${dir%/*}
+        priority=${priority##*/}
+        store=${dir#/var/lib/selinux/}
+        store=${store%%/*}
+        echo "Removing SELinux module $POLICY_NAME of store $store at priority $priority..."
+        semodule -s "$store" -X "$priority" -r "$POLICY_NAME" || exit $?
+    fi
+done
+if [ -z "$found" ]; then
+    echo "SELinux module $POLICY_NAME is not installed"
+fi
+` + reloadScript
+
+// selinuxdModuleGlobs returns the shell globs of the module of $POLICY_NAME
+// in every policy store at the priorities of selinuxd. A brace expansion would
+// stay literal with a single priority.
+func selinuxdModuleGlobs() string {
+	globs := make([]string, 0, len(selinuxdModulePriorities))
+	for _, priority := range selinuxdModulePriorities {
+		globs = append(globs, `/var/lib/selinux/*/active/modules/`+priority+`/"$POLICY_NAME"`)
+	}
+
+	return strings.Join(globs, " ")
+}
+
+// reloadJobPolicyNameEnv passes the name of the policy to the scripts of the
+// reload jobs, so that it is not part of the script.
+const reloadJobPolicyNameEnv = "POLICY_NAME"
+
 // newReloadJob returns the job which reloads the SELinux policy on the node.
 // It runs the selinuxd container of the SPOD pod on the node, with the pull
 // policy of that container: the image can be only available locally, and a
@@ -605,6 +699,11 @@ func newReloadJob(
 		jobLabels[reloadJobLabelPolicyHash] = hash
 	}
 
+	script := reloadScript
+	if action == removeModuleReload.action {
+		script = removeModuleScript
+	}
+
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: reloadJobNamePrefix,
@@ -640,8 +739,11 @@ func newReloadJob(
 						Image:           selinuxd.Image,
 						ImagePullPolicy: selinuxd.ImagePullPolicy,
 						Command:         []string{"/bin/bash", "-c"},
-						Args:            []string{reloadScript},
-						VolumeMounts:    []corev1.VolumeMount{fsMount, etcMount, varLibMount},
+						Args:            []string{script},
+						Env: []corev1.EnvVar{
+							{Name: reloadJobPolicyNameEnv, Value: policyName},
+						},
+						VolumeMounts: []corev1.VolumeMount{fsMount, etcMount, varLibMount},
 						SecurityContext: &corev1.SecurityContext{
 							Privileged:     new(true),
 							SELinuxOptions: &corev1.SELinuxOptions{Type: "spc_t"},

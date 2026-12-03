@@ -49,8 +49,8 @@ add_repository hashicorp https://apt.releases.hashicorp.com/gpg \
 # 7.0 kernel modules fail to build for Linux 7.0.
 add_repository oracle-virtualbox https://www.virtualbox.org/download/oracle_vbox_2016.asc \
   "$ORACLE_VBOX_FINGERPRINT" https://download.virtualbox.org/virtualbox/debian contrib
-sudo apt-get update
-sudo apt-get install -y vagrant virtualbox-7.2
+sudo apt-get update -o Acquire::Retries=3
+sudo apt-get install -y -o Acquire::Retries=3 vagrant virtualbox-7.2
 # The package only warns if its kernel modules fail to build.
 sudo modprobe vboxdrv
 

@@ -8,10 +8,15 @@ inputs:
   vm:
     description: The VM, "fedora", "debian" or "flatcar"
     required: true
+  report-infra:
+    description: >-
+      Whether a failed download of the image gets annotated as a failure of the
+      CI infrastructure, see the wait-for-artifact action
+    default: 'true'
 runs:
   using: composite
   steps:
-    # Outside of the workspace, which the shared folder of the Debian VM
+    # Outside of the workspace, which the shared folder of the Fedora VM
     # would sync into it.
     - uses: ./.github/actions/wait-for-artifact
       with:
@@ -19,6 +24,7 @@ runs:
         job: image
         step: Upload the image
         path: ${{ runner.temp }}/image
+        report-infra: ${{ inputs.report-infra }}
     - name: Load the image into the VM
       shell: bash
       env:

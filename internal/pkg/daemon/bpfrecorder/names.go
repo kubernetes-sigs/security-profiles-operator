@@ -69,7 +69,7 @@ const (
 	progInodeGetattr       = "inode_getattr"
 	progFileMprotect       = "file_mprotect"
 	progBprmCheckSecurity  = "bprm_check_security"
-	progSysEnterSocket     = "sys_enter_socket"
+	progSocketCreate       = "socket_create"
 	progCapCapable         = "cap_capable"
 )
 
@@ -125,7 +125,7 @@ var (
 		progInodeGetattr,
 		progFileMprotect,
 		progBprmCheckSecurity,
-		progSysEnterSocket,
+		progSocketCreate,
 		progCapCapable,
 	}
 

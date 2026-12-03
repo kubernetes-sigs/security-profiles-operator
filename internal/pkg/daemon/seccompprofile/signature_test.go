@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
@@ -471,4 +472,31 @@ func pullBaseProfile(
 		newPullKey(image, &spod.Spec.Security),
 		logr.Discard(),
 	)
+}
+
+// The pull of a base profile gets a deadline of its own, so that a registry
+// which does not answer holds up the reconciles of the other profiles of the
+// node for pullTimeout at most instead of the whole reconcile timeout.
+func TestPullBaseProfileHasDeadline(t *testing.T) {
+	t.Parallel()
+
+	sut, mock, _ := newSignatureTestReconciler(t, nil, true)
+
+	var deadline time.Time
+
+	mock.PullStub = func(
+		ctx context.Context, _ logr.Logger, _, _, _ string, _ *v1.Platform, _ *artifact.PullOptions,
+	) (*artifact.PullResult, error) {
+		var ok bool
+
+		deadline, ok = ctx.Deadline()
+		require.True(t, ok, "the pull must have a deadline")
+
+		return nil, errTest
+	}
+
+	start := time.Now()
+	_, err := pullBaseProfile(t, sut, "registry/base:v1")
+	require.ErrorIs(t, err, errTest)
+	require.WithinDuration(t, start.Add(pullTimeout), deadline, 10*time.Second)
 }

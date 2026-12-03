@@ -91,7 +91,9 @@ The running permissions for the three core technologies supported:
    `selinuxd.cil`, only applies while AppArmor is enabled. To reload the policy after a SELinux
    profile changed, the daemon creates a Job in the operator namespace, pinned to its node: a
    privileged pod with the `spc_t` type, which runs `semodule -R` in the `selinuxd` image as the
-   `spod` service account without a service account token and tolerates every taint. SELinux
+   `spod` service account without a service account token and tolerates every taint. When a
+   deleted profile left its module in the store, because its policy file got lost with the pod,
+   the Job removes that module with `semodule -r` first. SELinux
    only needs host path mounts, see [host paths](#host-paths), not the host mount namespace.
 2. The type of every container and init container, including `selinuxd`, can be changed through
    `spec.selinux.typeTag` of the SPOD, for example to `unconfined_t` on Flatcar Linux.

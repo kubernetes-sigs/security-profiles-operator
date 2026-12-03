@@ -22,7 +22,6 @@ import (
 	"sync"
 
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -46,13 +45,7 @@ func (e ErrorReporter) ReportError(obj runtime.Object, reason, action string, er
 func (e ErrorReporter) ReportRelated(
 	obj, related runtime.Object, reason, action string, err error,
 ) {
-	if e.IncError != nil {
-		e.IncError(reason)
-	}
-
-	if e.Record != nil {
-		e.Record.Eventf(obj, related, corev1.EventTypeWarning, reason, action, "%s", err.Error())
-	}
+	e.report(obj, related, reason, action, err.Error())
 }
 
 // NewDeletionReasons returns the event reasons for removing a profile of a
@@ -117,6 +110,25 @@ func (r *Reports[V]) Reported(key types.NamespacedName) (report V, ok bool) {
 // Forget makes the next report of the profile of key get reported.
 func (r *Reports[V]) Forget(key types.NamespacedName) {
 	r.reported.Delete(key)
+}
+
+// Rejection is a report of a profile which cannot be installed, for Reports.
+// The UID tells apart a profile which got created again under the same name,
+// and the generation, the reason and the message the rejection of another
+// version of the profile, which gets reported again. A kind which reports a
+// rejection once per profile leaves the generation out.
+type Rejection struct {
+	UID        types.UID
+	Generation int64
+	Reason     string
+	Message    string
+}
+
+// NewRejection returns the rejection of the current generation of obj.
+func NewRejection(obj client.Object, reason, message string) Rejection {
+	return Rejection{
+		UID: obj.GetUID(), Generation: obj.GetGeneration(), Reason: reason, Message: message,
+	}
 }
 
 // UnsupportedReports remembers the profiles which got reported for a node

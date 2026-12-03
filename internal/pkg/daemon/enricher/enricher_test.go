@@ -870,7 +870,7 @@ func TestDroppedBacklogOfUnknownContainerIsVerbose(t *testing.T) {
 			watchPods(t, sut.lookup.containers, podindextest.New(*tc.pod))
 
 			unknown := strings.Repeat("f", 64)
-			require.NoError(t, sut.addToBacklog(unknown, &types.AuditLine{ProcessID: 1}))
+			sut.addToBacklog(unknown, &types.AuditLine{ProcessID: 1})
 
 			item := sut.auditLineCache.Get(unknown)
 			require.NotNil(t, item)
@@ -897,7 +897,7 @@ func TestBacklogIsKeptPerContainer(t *testing.T) {
 	require.NoError(t, err)
 
 	line := &types.AuditLine{AuditType: types.AuditTypeSeccomp, ProcessID: 42}
-	require.NoError(t, sut.addToBacklog("old-container", line))
+	sut.addToBacklog("old-container", line)
 
 	sut.dispatchBacklog(node, &types.ContainerInfo{ContainerID: "new-container"})
 	require.Equal(t, 1, sut.auditLineCache.Len())
@@ -927,18 +927,18 @@ func TestBacklogKeepsDistinctLinesWhenFull(t *testing.T) {
 	}
 
 	for i := range int32(auditBacklogMax) {
-		require.NoError(t, sut.addToBacklog(containerID, line(strconv.Itoa(int(i)), i%2)))
+		sut.addToBacklog(containerID, line(strconv.Itoa(int(i)), i%2))
 	}
 
 	// A repeated line is dropped, also from another process, while a new
 	// syscall is kept.
-	require.NoError(t, sut.addToBacklog(containerID, line("repeated", 1)))
+	sut.addToBacklog(containerID, line("repeated", 1))
 
 	forked := line("forked", 1)
 	forked.ProcessID = 2
-	require.NoError(t, sut.addToBacklog(containerID, forked))
-	require.NoError(t, sut.addToBacklog(containerID, line("listen", 50)))
-	require.NoError(t, sut.addToBacklog(containerID, line("listen-again", 50)))
+	sut.addToBacklog(containerID, forked)
+	sut.addToBacklog(containerID, line("listen", 50))
+	sut.addToBacklog(containerID, line("listen-again", 50))
 
 	backlog := sut.auditLineCache.Get(containerID).Value()
 	lines, dropped := backlog.snapshot()
@@ -948,7 +948,7 @@ func TestBacklogKeepsDistinctLinesWhenFull(t *testing.T) {
 
 	// The distinct lines are bounded as well.
 	for i := range int32(auditBacklogDistinctMax) {
-		require.NoError(t, sut.addToBacklog(containerID, line("", 100+i)))
+		sut.addToBacklog(containerID, line("", 100+i))
 	}
 
 	lines, dropped = backlog.snapshot()
@@ -969,14 +969,14 @@ func TestBacklogIsDispatchedPerContainer(t *testing.T) {
 	info := &types.ContainerInfo{ContainerID: "container", SeccompRecordProfile: "profile"}
 
 	for _, pid := range []int{1, 2} {
-		require.NoError(t, sut.addToBacklog(info.ContainerID, &types.AuditLine{
+		sut.addToBacklog(info.ContainerID, &types.AuditLine{
 			AuditType: types.AuditTypeSeccomp, ProcessID: pid, SystemCallID: 0,
-		}))
+		})
 	}
 
-	require.NoError(t, sut.addToBacklog("container-2", &types.AuditLine{
+	sut.addToBacklog("container-2", &types.AuditLine{
 		AuditType: types.AuditTypeSeccomp, ProcessID: 3,
-	}))
+	})
 
 	require.Equal(t, 2, sut.auditLineCache.Len())
 
@@ -1144,7 +1144,7 @@ func TestBacklogKeepsItsTTL(t *testing.T) {
 		return &types.AuditLine{AuditType: types.AuditTypeSeccomp, SystemCallID: syscallID}
 	}
 
-	require.NoError(t, sut.addToBacklog(containerID, line(0)))
+	sut.addToBacklog(containerID, line(0))
 
 	expiresAt := sut.auditLineCache.Get(containerID).ExpiresAt()
 
@@ -1153,7 +1153,7 @@ func TestBacklogKeepsItsTTL(t *testing.T) {
 		return time.Now().Add(backlogTimeout).After(expiresAt)
 	}, time.Minute, time.Microsecond)
 
-	require.NoError(t, sut.addToBacklog(containerID, line(1)))
+	sut.addToBacklog(containerID, line(1))
 
 	item := sut.auditLineCache.Get(containerID)
 	require.Equal(t, expiresAt, item.ExpiresAt())
@@ -1213,7 +1213,7 @@ func TestBacklogReleasesBudget(t *testing.T) {
 
 	line := &types.AuditLine{AuditType: types.AuditTypeSeccomp}
 
-	require.NoError(t, sut.addToBacklog(containerID, line))
+	sut.addToBacklog(containerID, line)
 	require.EqualValues(t, 1, sut.backlogLines.Load())
 
 	sut.dispatchBacklog(node, &types.ContainerInfo{ContainerID: containerID})
@@ -1221,7 +1221,7 @@ func TestBacklogReleasesBudget(t *testing.T) {
 
 	// A backlog dropped because the cache is full is released as well.
 	for i := range maxCacheItems + 1 {
-		require.NoError(t, sut.addToBacklog(fmt.Sprintf("container-%d", i), line))
+		sut.addToBacklog(fmt.Sprintf("container-%d", i), line)
 	}
 
 	require.Eventually(t, func() bool {
@@ -1247,8 +1247,8 @@ func TestBacklogBudgetDropsAreLoggedRarely(t *testing.T) {
 	sut.backlogLines.Store(auditBacklogTotalMax)
 
 	for i := range 2*auditBacklogMax + 1 {
-		require.NoError(t, sut.addToBacklog(fmt.Sprintf("container-%d", i),
-			&types.AuditLine{AuditType: types.AuditTypeSeccomp}))
+		sut.addToBacklog(fmt.Sprintf("container-%d", i),
+			&types.AuditLine{AuditType: types.AuditTypeSeccomp})
 	}
 
 	require.EqualValues(t, 3, logged.Load())

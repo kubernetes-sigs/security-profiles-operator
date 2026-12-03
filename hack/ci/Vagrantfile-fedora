@@ -7,14 +7,17 @@ Vagrant.configure("2") do |config|
   config.vm.box_url = "override-by-provider"
   # The SHA256 checksums of the boxes of the providers below, from the signed
   # Fedora-Cloud-45-1.4-x86_64-CHECKSUM next to them.
+  # CI downloads the VirtualBox box with these before the boot, see
+  # hack/ci/add-fedora-box.sh.
   config.vm.box_download_checksum_type = "sha256"
+  virtualbox_box_url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-VirtualBox-45-1.4.x86_64.vagrant.virtualbox.box"
   virtualbox_box_sha256 = "19635c83a2b4f78b9cc04ac57aee9677f96ea5cb4f88938b9374b82d92c0bfa8"
   libvirt_box_sha256 = "9eb98dd1f3459a76415893a710168ad71eb03cbd08fbc3482f24fefa8f97be31"
   memory = 8192
   cpus = 4
 
   config.vm.provider :virtualbox do |v, override|
-    override.vm.box_url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-VirtualBox-45-1.4.x86_64.vagrant.virtualbox.box"
+    override.vm.box_url = virtualbox_box_url
     override.vm.box_download_checksum = virtualbox_box_sha256
     v.memory = memory
     v.cpus = cpus

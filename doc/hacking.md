@@ -676,6 +676,8 @@ the suite are documented next to their definition in
 | `E2E_SPOC_REQUIRE_BPF_LSM`  | `false`                            | `test/spoc`: fail the spoc AppArmor recording tests instead of skipping them without the BPF LSM.                                                                                                                                                                                                                                        |
 | `E2E_SPOC_REQUIRE_HUGE_PAGES` | `false`                          | `test/spoc`: fail the spoc AppArmor recording test of huge pages instead of skipping it without a huge page, which `hack/ci/e2e-spoc.sh` reserves. |
 | `VAGRANT_BUILD_IMAGE`       | `true`                             | `Makefile`: build `image.tar` before booting a test VM if it is missing. CI boots the VMs without it and loads the image later, see `hack/ci/load-vm-image.sh`.                                                                                                                                                                          |
+| `VAGRANT_BOOT_TIMEOUT`      | `8m`                               | `Makefile`: the time limit of booting a test VM, including the download of its box, see `hack/ci/vagrant-up.sh`. The Fedora box gets downloaded before with a limit of its own, see `hack/ci/add-fedora-box.sh`. |
+| `VAGRANT_PROVISION_TIMEOUT` | `15m`                              | `Makefile`: the time limit of provisioning a test VM, see `hack/ci/vagrant-up.sh`. |
 
 The suite deploys copies of the manifests below `build/e2e-manifests`, the
 tracked manifests stay untouched.
@@ -807,6 +809,19 @@ which gets another runner. The Fedora job of the nightly e2e-flakes workflow
 skips its tests with a warning in its job summary instead, since nobody
 reruns it.
 
+Such a runner, a VM which fails to boot or whose boot or provisioning hangs,
+see [vagrant-up.sh](../hack/ci/vagrant-up.sh), a download of the Fedora box
+which breaks off, see [add-fedora-box.sh](../hack/ci/add-fedora-box.sh), and
+a download of an artifact which fails twice annotate their failure with the
+title `CI infrastructure`. When every failed job of a run of the test workflow
+has such an annotation, the
+[rerun-infra-failures](../.github/workflows/rerun-infra-failures.yml)
+workflow reruns the failed jobs, and not for a pull request run which a
+newer commit superseded. A run gets up to two automatic reruns, possibly only
+one, since GitHub may not start the workflow for the completion of a rerun
+which it started itself. A run with any other failure needs a manual rerun as
+before.
+
 ### Running the Ubuntu e2e tests on kubernix
 
 The Ubuntu based e2e tests and the seccomp base profile recording run on a
@@ -889,7 +904,9 @@ $RUN kubectl logs deploy/security-profiles-operator -nsecurity-profiles-operator
 
 The Debian and Flatcar CI jobs use VMs in the same way: `make vagrant-up-debian`
 and `make vagrant-up-flatcar` boot them, and `hack/ci/run-debian.sh` and
-`hack/ci/run-flatcar.sh` are their `RUN` prefixes. The Debian VM runs the
+`hack/ci/run-flatcar.sh` are their `RUN` prefixes. Unlike the Fedora VM, they
+get the repository copied with rsync when they boot, so `vagrant rsync` syncs
+changes on your machine into them. The Debian VM runs the
 `spoc` and AppArmor tests, `hack/ci/e2e-spoc.sh` and `hack/ci/e2e-apparmor.sh`,
 the Flatcar VM runs `hack/ci/e2e-flatcar-dev-container.sh`. The Flatcar box
 is pinned on purpose, see [dependencies](#dependencies).

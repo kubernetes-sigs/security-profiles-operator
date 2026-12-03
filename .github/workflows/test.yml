@@ -464,7 +464,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/e2e-vm
+      - id: vm
+        uses: ./.github/actions/e2e-vm
         with:
           vm: debian
           image: 'false'
@@ -472,12 +473,17 @@ jobs:
       # they must not skip here.
       - name: Run spoc E2E tests
         run: $RUN E2E_SPOC_REQUIRE_BPF_LSM=true hack/ci/e2e-spoc.sh
-      - uses: ./.github/actions/e2e-vm-image
-        if: success() || failure()
+      # The AppArmor recording runs even if the spoc tests failed, but not
+      # without a VM or the image. A failed download of the image is only a
+      # failure of the CI infrastructure if nothing else failed before.
+      - id: image
+        uses: ./.github/actions/e2e-vm-image
+        if: (success() || failure()) && steps.vm.outcome == 'success'
         with:
           vm: debian
+          report-infra: ${{ job.status == 'success' }}
       - name: Run E2E test to record apparmor profile
-        if: success() || failure()
+        if: (success() || failure()) && steps.image.outcome == 'success'
         run: $RUN hack/ci/e2e-apparmor.sh
       - uses: ./.github/actions/e2e-vm-artifacts
         if: always()

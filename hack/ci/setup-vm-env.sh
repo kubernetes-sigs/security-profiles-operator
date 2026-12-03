@@ -82,7 +82,8 @@ if [[ "$VM" != flatcar ]]; then
       echo "$VM VM: $message" >>"$GITHUB_STEP_SUMMARY"
       exit 0
     fi
-    echo "::error::kubeadm init took ${kubeadm_init_seconds}s, more than ${max_kubeadm_init_seconds}s: the runner is too slow for the e2e tests, rerun the job"
+    # The title lets the rerun-infra-failures workflow rerun the job.
+    echo "::error title=CI infrastructure::kubeadm init took ${kubeadm_init_seconds}s, more than ${max_kubeadm_init_seconds}s: the runner is too slow for the e2e tests, rerun the job"
     exit 1
   fi
 fi

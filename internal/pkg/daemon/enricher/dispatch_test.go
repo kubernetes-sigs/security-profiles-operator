@@ -160,7 +160,7 @@ func TestDispatchSelinuxLineWithoutRecording(t *testing.T) {
 	sut.dispatchSelinuxLine(node, selinuxTestLine(), &types.ContainerInfo{Namespace: namespace})
 
 	sentMetric(t, mock)
-	require.Zero(t, sut.avcs.data.Len())
+	require.Empty(t, sut.avcs.data)
 }
 
 // TestDispatchSelinuxLineFiltered asserts that a filtered line is neither
@@ -202,8 +202,8 @@ func TestDispatchApparmorLine(t *testing.T) {
 	require.Nil(t, req.GetSelinuxReq())
 
 	// AppArmor lines are not recorded.
-	require.Zero(t, sut.avcs.data.Len())
-	require.Zero(t, sut.syscalls.data.Len())
+	require.Empty(t, sut.avcs.data)
+	require.Empty(t, sut.syscalls.data)
 }
 
 func TestDispatchApparmorLineFiltered(t *testing.T) {
@@ -248,7 +248,7 @@ func TestDispatchSelinuxLineSkipsInvalidAvc(t *testing.T) {
 	})
 
 	sentMetric(t, mock)
-	require.Zero(t, sut.avcs.data.Len())
+	require.Empty(t, sut.avcs.data)
 }
 
 // TestDispatchRecordsPerKind asserts that a container recorded for seccomp and
@@ -289,6 +289,6 @@ func TestDispatchRecordsPerKind(t *testing.T) {
 	require.NoError(t, sut.dispatchAuditLine(node, seccompLine, info))
 	require.NoError(t, sut.dispatchAuditLine(node, selinuxTestLine(), info))
 
-	require.Zero(t, sut.syscalls.data.Len())
-	require.Zero(t, sut.avcs.data.Len())
+	require.Empty(t, sut.syscalls.data)
+	require.Empty(t, sut.avcs.data)
 }

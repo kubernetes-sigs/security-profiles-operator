@@ -37,8 +37,8 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/auditsource"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/enricherfakes"
-	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/tailer"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/types"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/podindex/podindextest"
 )
@@ -61,9 +61,12 @@ const (
 		`exe="` + executableNginx + `" sig=0 arch=c000003e syscall=10 compat=0 ` +
 		`ip=0x7f4ce626349b code=0x7ffc0000 AUID="user" UID="root" ` +
 		`GID="root" ARCH=x86_64 SYSCALL=` + executableNginx
-	containerIDJsonTest      = "218ce99dd8b33f6f9b6565863d7cd47dc880963ddd2cd987bcb2d330c65144bf"
-	cmdLineJsonTest          = "/bin/sh "
-	invalidLineJsonTest      = "this line is not a valid line for the parser"
+	containerIDJsonTest = "218ce99dd8b33f6f9b6565863d7cd47dc880963ddd2cd987bcb2d330c65144bf"
+	cmdLineJsonTest     = "/bin/sh "
+	selinuxLineJsonTest = `type=AVC msg=audit(1613173578.156:2945): avc:  denied  { read } ` +
+		`for  pid=2060394 comm="sleep" name="test" dev="dm-0" ino=1 ` +
+		`scontext=system_u:system_r:container_t:s0:c4,c808 ` +
+		`tcontext=system_u:object_r:var_lib_t:s0 tclass=file permissive=0`
 	auditLogFlushTimeSeconds = 2
 	// auditLogFlushSlackSeconds is how much later than the flush interval the
 	// output may still arrive before the test calls it a failure.
@@ -82,7 +85,7 @@ func TestJsonEnricherNoOptions(t *testing.T) {
 	sut, jErr := NewJsonEnricherArgs(logr.Discard(), nil)
 
 	require.NoError(t, jErr)
-	require.Equal(t, jsonEnricherDefaultOptions.AuditFreq, logLinesTTL(sut))
+	require.Equal(t, defaultAuditFreq, logLinesTTL(sut))
 	require.Equal(t, os.Stdout, sut.logWriter)
 	require.Empty(t, sut.enricherFilters)
 }
@@ -228,6 +231,27 @@ func jsonOutputs(t *testing.T, mock *enricherfakes.FakeImpl) []map[string]any {
 	return outputs
 }
 
+// auditLines makes the audit source of the mocked JSON enricher return a
+// channel. It returns a function which parses an audit line like the source
+// does and sends it through the channel, which returns once the enricher
+// received the line, and the channel, whose closing ends the tail. The source
+// drops the lines which are no audit lines, so they fail the test.
+func auditLines(
+	t *testing.T, mock *enricherfakes.FakeImpl,
+) (send func(string), log chan *types.AuditLine) {
+	t.Helper()
+
+	log = make(chan *types.AuditLine)
+	mock.StartTailReturns(log, nil)
+
+	return func(line string) {
+		auditLine, err := auditsource.ExtractAuditLine(line)
+		require.NoError(t, err)
+
+		log <- auditLine
+	}, log
+}
+
 func newJsonRunSut(
 	t *testing.T,
 	mock *enricherfakes.FakeImpl,
@@ -240,7 +264,6 @@ func newJsonRunSut(
 
 	sut.impl = mock
 	sut.nodeName = nodeJsonTest
-	sut.logFilePaths = func() []string { return []string{"audit.log"} }
 
 	mock.PodListerWatcherReturns(podindextest.New(v1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -263,16 +286,16 @@ func TestJsonRun(t *testing.T) {
 	for _, toFile := range []bool{false, true} {
 		for name, tc := range map[string]struct {
 			prepare func(*enricherfakes.FakeImpl)
-			assert  func(*testing.T, *enricherfakes.FakeImpl, chan string)
+			assert  func(*testing.T, *enricherfakes.FakeImpl, func(string))
 		}{
 			"sends the log after the flush interval": {
 				prepare: func(mock *enricherfakes.FakeImpl) {},
-				assert: func(t *testing.T, mock *enricherfakes.FakeImpl, lineChan chan string) {
+				assert: func(t *testing.T, mock *enricherfakes.FakeImpl, send func(string)) {
 					t.Helper()
 
 					startTime := time.Now()
 
-					lineChan <- seccompLineJsonTest1
+					send(seccompLineJsonTest1)
 
 					require.Eventually(t, func() bool {
 						return mock.PrintJsonOutputCallCount() == 1
@@ -292,16 +315,16 @@ func TestJsonRun(t *testing.T) {
 					mock.CmdlineForPIDReturns(cmdLineJsonTest, []string{"/bin/sh"}, nil)
 					mock.ExecRequestIDForPIDReturns("da83c434-91f0-4696-a04e-75d08b6d80b2", true, nil)
 				},
-				assert: func(t *testing.T, mock *enricherfakes.FakeImpl, lineChan chan string) {
+				assert: func(t *testing.T, mock *enricherfakes.FakeImpl, send func(string)) {
 					t.Helper()
 
-					lineChan <- seccompLineJsonTest1
+					send(seccompLineJsonTest1)
 
 					require.Eventually(t, func() bool {
 						return mock.PrintJsonOutputCallCount() == 1
 					}, time.Minute, time.Millisecond)
 
-					lineChan <- seccompLineJsonTest2
+					send(seccompLineJsonTest2)
 
 					require.Eventually(t, func() bool {
 						return mock.PrintJsonOutputCallCount() == 2
@@ -315,17 +338,17 @@ func TestJsonRun(t *testing.T) {
 					require.Equal(t, "da83c434-91f0-4696-a04e-75d08b6d80b2", outputs[1]["requestUID"])
 				},
 			},
-			"skips invalid lines": {
+			"skips other audit lines": {
 				prepare: func(mock *enricherfakes.FakeImpl) {},
-				assert: func(t *testing.T, mock *enricherfakes.FakeImpl, lineChan chan string) {
+				assert: func(t *testing.T, mock *enricherfakes.FakeImpl, send func(string)) {
 					t.Helper()
 
-					lineChan <- invalidLineJsonTest
-					// The next send returns once the invalid line got processed.
-					lineChan <- invalidLineJsonTest
+					send(selinuxLineJsonTest)
+					// The next send returns once the first line got processed.
+					send(selinuxLineJsonTest)
 
-					// A valid line after them is the only one sent.
-					lineChan <- seccompLineJsonTest1
+					// The seccomp line after them is the only one emitted.
+					send(seccompLineJsonTest1)
 
 					require.Eventually(t, func() bool {
 						return mock.PrintJsonOutputCallCount() == 1
@@ -340,9 +363,8 @@ func TestJsonRun(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 
-				lineChan := make(chan string)
 				mock := &enricherfakes.FakeImpl{}
-				mock.LinesReturns(lineChan)
+				send, _ := auditLines(t, mock)
 				mock.ContainerIDForPIDReturns(containerIDJsonTest, 0, nil)
 				tc.prepare(mock)
 
@@ -359,10 +381,9 @@ func TestJsonRun(t *testing.T) {
 
 				stop := startJsonRun(t, newJsonRunSut(t, mock, opts))
 
-				tc.assert(t, mock, lineChan)
+				tc.assert(t, mock, send)
 
 				require.NoError(t, stop())
-				require.Equal(t, 1, mock.StopTailCallCount())
 			})
 		}
 	}
@@ -375,9 +396,8 @@ func TestJsonRunFlushesOnShutdown(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "audit.log")
 
-	lineChan := make(chan string)
 	mock := &enricherfakes.FakeImpl{}
-	mock.LinesReturns(lineChan)
+	send, _ := auditLines(t, mock)
 	mock.ContainerIDForPIDReturns(containerIDJsonTest, 0, nil)
 
 	var mu sync.Mutex
@@ -399,9 +419,9 @@ func TestJsonRunFlushesOnShutdown(t *testing.T) {
 	stop := startJsonRun(t, sut)
 
 	// Two syscalls of the same process end up in one record.
-	lineChan <- seccompLineJsonTest1
+	send(seccompLineJsonTest1)
 
-	lineChan <- strings.Replace(seccompLineJsonTest1, "syscall=10", "syscall=11", 1)
+	send(strings.Replace(seccompLineJsonTest1, "syscall=10", "syscall=11", 1))
 
 	require.Zero(t, mock.PrintJsonOutputCallCount())
 	require.NoError(t, stop())
@@ -428,9 +448,8 @@ func TestJsonRunResolvesContainerOnEmission(t *testing.T) {
 		},
 	}
 
-	lineChan := make(chan string)
 	mock := &enricherfakes.FakeImpl{}
-	mock.LinesReturns(lineChan)
+	send, _ := auditLines(t, mock)
 	mock.ContainerIDForPIDReturns(containerIDJsonTest, 0, nil)
 
 	sut := newJsonRunSut(t, mock, &JsonEnricherOptions{AuditFreq: time.Hour})
@@ -440,9 +459,9 @@ func TestJsonRunResolvesContainerOnEmission(t *testing.T) {
 
 	stop := startJsonRun(t, sut)
 
-	lineChan <- seccompLineJsonTest1
+	send(seccompLineJsonTest1)
 	// The next send returns once the first line got processed.
-	lineChan <- seccompLineJsonTest1
+	send(seccompLineJsonTest1)
 
 	running := creating.DeepCopy()
 	running.Status.ContainerStatuses[0].ContainerID = crioPrefixJsonTest + containerIDJsonTest
@@ -467,17 +486,16 @@ func TestJsonRunResolvesContainerOnEmission(t *testing.T) {
 func TestJsonRunReturnsTailError(t *testing.T) {
 	t.Parallel()
 
-	lineChan := make(chan string)
 	mock := &enricherfakes.FakeImpl{}
-	mock.LinesReturns(lineChan)
-	mock.ReasonReturns(errTest)
+	_, log := auditLines(t, mock)
+	mock.TailErrReturns(errTest)
 
 	sut := newJsonRunSut(t, mock, nil)
 	runErr := make(chan error, 1)
 
 	go sut.Run(t.Context(), runErr)
 
-	close(lineChan)
+	close(log)
 
 	select {
 	case err := <-runErr:
@@ -485,71 +503,6 @@ func TestJsonRunReturnsTailError(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("Run did not return")
 	}
-}
-
-// TestJsonRunFollowsSyslogAndAuditLog asserts that the lines of both logs
-// get processed while the audit log does not exist yet, and that the end of
-// either tail ends the run with its reason.
-func TestJsonRunFollowsSyslogAndAuditLog(t *testing.T) {
-	t.Parallel()
-
-	syslogTail, auditLogTail := &tailer.Tailer{}, &tailer.Tailer{}
-	syslogLines, auditLogLines := make(chan string), make(chan string)
-
-	mock := &enricherfakes.FakeImpl{}
-	mock.ContainerIDForPIDReturns(containerIDJsonTest, 0, nil)
-	mock.TailFileCalls(func(path string, _ tailer.Config) (*tailer.Tailer, error) {
-		if path == "audit.log" {
-			return auditLogTail, nil
-		}
-
-		return syslogTail, nil
-	})
-	mock.LinesCalls(func(tail *tailer.Tailer) <-chan string {
-		if tail == auditLogTail {
-			return auditLogLines
-		}
-
-		return syslogLines
-	})
-	mock.ReasonCalls(func(tail *tailer.Tailer) error {
-		if tail == auditLogTail {
-			return errTest
-		}
-
-		return nil
-	})
-
-	sut := newJsonRunSut(t, mock, &JsonEnricherOptions{AuditFreq: time.Millisecond})
-	sut.logFilePaths = func() []string { return []string{"syslog", "audit.log"} }
-
-	runErr := make(chan error, 1)
-
-	go sut.Run(t.Context(), runErr)
-
-	syslogLines <- seccompLineJsonTest1
-
-	require.Eventually(t, func() bool {
-		return mock.PrintJsonOutputCallCount() == 1
-	}, time.Minute, time.Millisecond)
-
-	auditLogLines <- seccompLineJsonTest2
-
-	require.Eventually(t, func() bool {
-		return mock.PrintJsonOutputCallCount() == 2
-	}, time.Minute, time.Millisecond)
-
-	close(auditLogLines)
-
-	select {
-	case err := <-runErr:
-		require.ErrorIs(t, err, errTest)
-	case <-time.After(time.Minute):
-		t.Fatal("Run did not return")
-	}
-
-	require.Equal(t, 2, mock.TailFileCallCount())
-	require.Equal(t, 2, mock.StopTailCallCount())
 }
 
 // TestJsonRunFailures asserts that the setup failures are reported.
@@ -564,7 +517,7 @@ func TestJsonRunFailures(t *testing.T) {
 			mock.NewForConfigReturns(nil, errTest)
 		},
 		"tail": func(mock *enricherfakes.FakeImpl) {
-			mock.TailFileReturns(nil, errTest)
+			mock.StartTailReturns(nil, errTest)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -587,20 +540,19 @@ func TestJsonRunFailures(t *testing.T) {
 func TestJsonRunSplitsBucketOnExecutableChange(t *testing.T) {
 	t.Parallel()
 
-	lineChan := make(chan string)
 	mock := &enricherfakes.FakeImpl{}
-	mock.LinesReturns(lineChan)
+	send, _ := auditLines(t, mock)
 	mock.ContainerIDForPIDReturns(containerIDJsonTest, 0, nil)
 
 	stop := startJsonRun(t, newJsonRunSut(t, mock, &JsonEnricherOptions{AuditFreq: time.Hour}))
 
-	lineChan <- seccompLineJsonTest1
+	send(seccompLineJsonTest1)
 
 	// The same PID, another executable and syscall.
-	lineChan <- strings.NewReplacer(
+	send(strings.NewReplacer(
 		executableBusybox, executableNginx,
 		"syscall=10", "syscall=11",
-	).Replace(seccompLineJsonTest1)
+	).Replace(seccompLineJsonTest1))
 
 	// The first bucket is emitted right away.
 	require.Eventually(t, func() bool {
@@ -622,6 +574,56 @@ func TestJsonRunSplitsBucketOnExecutableChange(t *testing.T) {
 		[]any{outputs[0]["executable"], outputs[1]["executable"]},
 	)
 	require.NotEqual(t, outputs[0]["syscalls"], outputs[1]["syscalls"])
+}
+
+// TestJsonRunSplitsBucketOnUserChange asserts that the syscalls of a process
+// which changed its user or group without an exec, like a daemon dropping
+// root, are not attributed to the previous user.
+func TestJsonRunSplitsBucketOnUserChange(t *testing.T) {
+	t.Parallel()
+
+	mock := &enricherfakes.FakeImpl{}
+	send, _ := auditLines(t, mock)
+	mock.ContainerIDForPIDReturns(containerIDJsonTest, 0, nil)
+
+	stop := startJsonRun(t, newJsonRunSut(t, mock, &JsonEnricherOptions{AuditFreq: time.Hour}))
+
+	send(seccompLineJsonTest1)
+
+	// The same PID and executable, another user and syscall.
+	send(strings.NewReplacer(
+		" uid=0 gid=0 ", " uid=1000 gid=1000 ",
+		"syscall=10", "syscall=11",
+	).Replace(seccompLineJsonTest1))
+
+	// A line without the user tells nothing about it, so it does not split
+	// the bucket.
+	send(strings.NewReplacer(
+		" uid=0 gid=0 ", " ",
+		"syscall=10", "syscall=12",
+	).Replace(seccompLineJsonTest1))
+
+	require.Eventually(t, func() bool {
+		return mock.PrintJsonOutputCallCount() == 1
+	}, time.Minute, time.Millisecond)
+
+	require.NoError(t, stop())
+
+	outputs := jsonOutputs(t, mock)
+	require.Len(t, outputs, 2)
+	require.ElementsMatch(t,
+		[]any{float64(0), float64(1000)},
+		[]any{outputs[0]["uid"], outputs[1]["uid"]},
+	)
+
+	for _, output := range outputs {
+		want := 1
+		if output["uid"] == float64(1000) {
+			want = 2
+		}
+
+		require.Len(t, output["syscalls"], want)
+	}
 }
 
 // TestJsonEnricherDefaultsMaxBackups asserts that rotated audit log files are
@@ -977,19 +979,18 @@ func TestProcessEbpf(t *testing.T) {
 func TestJsonRunAttributesLinesOfExitedProcess(t *testing.T) {
 	t.Parallel()
 
-	lineChan := make(chan string)
 	mock := &enricherfakes.FakeImpl{}
-	mock.LinesReturns(lineChan)
+	send, _ := auditLines(t, mock)
 	mock.ContainerIDForPIDReturnsOnCall(0, containerIDJsonTest, 0, nil)
 	mock.ContainerIDForPIDReturns("", 0, os.ErrNotExist)
 
 	stop := startJsonRun(t, newJsonRunSut(t, mock, &JsonEnricherOptions{AuditFreq: time.Hour}))
 
 	// The process runs while its first line is read.
-	lineChan <- seccompLineJsonTest1
+	send(seccompLineJsonTest1)
 
 	// It execs, and exits before the line of the new executable is read.
-	lineChan <- strings.Replace(seccompLineJsonTest1, executableBusybox, executableNginx, 1)
+	send(strings.Replace(seccompLineJsonTest1, executableBusybox, executableNginx, 1))
 
 	require.Eventually(t, func() bool {
 		return mock.PrintJsonOutputCallCount() == 1
