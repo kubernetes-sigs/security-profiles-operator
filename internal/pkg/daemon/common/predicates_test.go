@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	secprofnodestatusapi "sigs.k8s.io/security-profiles-operator/api/secprofnodestatus/v1"
+	"sigs.k8s.io/security-profiles-operator/internal/pkg/util"
 )
 
 // The periodic resyncs of the daemon cache pass, so that a profile which got
@@ -48,4 +49,47 @@ func TestResyncPredicate(t *testing.T) {
 	}))
 
 	require.False(t, ResyncPredicate.Update(event.UpdateEvent{ObjectNew: old}))
+}
+
+// The removal of the in-use finalizer passes, so that a deleted profile gets
+// removed from the node as soon as no pod uses it anymore, while other
+// finalizer and status writes do not.
+func TestInUseReleasedPredicate(t *testing.T) {
+	t.Parallel()
+
+	inUse := testProfile()
+	inUse.Finalizers = []string{"node-deleted", util.HasActivePodsFinalizerString}
+
+	released := inUse.DeepCopy()
+	released.Finalizers = []string{"node-deleted"}
+
+	require.True(t, InUseReleasedPredicate.Update(event.UpdateEvent{
+		ObjectOld: inUse,
+		ObjectNew: released,
+	}))
+
+	require.False(t, InUseReleasedPredicate.Update(event.UpdateEvent{
+		ObjectOld: released,
+		ObjectNew: inUse,
+	}))
+
+	written := inUse.DeepCopy()
+	written.Status.Status = secprofnodestatusapi.ProfileStateTerminating
+
+	require.False(t, InUseReleasedPredicate.Update(event.UpdateEvent{
+		ObjectOld: inUse,
+		ObjectNew: written,
+	}))
+
+	otherFinalizer := released.DeepCopy()
+	otherFinalizer.Finalizers = nil
+
+	require.False(t, InUseReleasedPredicate.Update(event.UpdateEvent{
+		ObjectOld: released,
+		ObjectNew: otherFinalizer,
+	}))
+
+	require.False(t, InUseReleasedPredicate.Update(event.UpdateEvent{ObjectNew: released}))
+	require.False(t, InUseReleasedPredicate.Create(event.CreateEvent{Object: released}))
+	require.False(t, InUseReleasedPredicate.Delete(event.DeleteEvent{Object: inUse}))
 }

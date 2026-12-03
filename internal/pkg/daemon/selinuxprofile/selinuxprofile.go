@@ -78,6 +78,7 @@ func selinuxProfileControllerBuild(b *ctrl.Builder, r *ReconcileSelinux) error {
 			predicate.Or(
 				predicate.GenerationChangedPredicate{},
 				predicate.LabelChangedPredicate{},
+				common.InUseReleasedPredicate,
 				common.ResyncPredicate,
 			),
 		)).
