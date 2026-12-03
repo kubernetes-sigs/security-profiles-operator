@@ -93,13 +93,8 @@ func processStartTime(pid int, reader procFileReader) (time.Duration, error) {
 
 // parseProcessStartTime converts the start time of a process in clock ticks,
 // as /proc/<pid>/stat tells it, to the time since boot.
-func parseProcessStartTime(pid int, raw string) (time.Duration, error) {
-	ticks, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse start time of pid %d: %w", pid, err)
-	}
-
-	if ticks < 0 || ticks > math.MaxInt64/int64(ProcessStartTimeTick) {
+func parseProcessStartTime(pid int, ticks uint64) (time.Duration, error) {
+	if ticks > uint64(math.MaxInt64/int64(ProcessStartTimeTick)) {
 		return 0, fmt.Errorf("start time of pid %d out of range: %d", pid, ticks)
 	}
 
@@ -166,12 +161,12 @@ func containerIDAndStartTimeForPID(
 func containerIDForStartTime(
 	cache *ttlcache.Cache[string, string],
 	pid int,
-	startTime string,
+	startTime uint64,
 	cgroupReader procFileReader,
 ) (string, error) {
 	// Combine the pid with the process start time as a cache key to avoid "fork-bomb"
 	// attack which reuses a PID for a different container within the cache TTL.
-	cacheKey := strconv.Itoa(pid) + "_" + startTime
+	cacheKey := strconv.Itoa(pid) + "_" + strconv.FormatUint(startTime, 10)
 
 	// A process without a container is not touched by its lookups, so that
 	// it gets looked up again noContainerTimeout after it got remembered,
@@ -227,18 +222,18 @@ func ContainerIDFromCgroup(path string) string {
 
 // getProcessStartTimeTicks returns the start time of a process in clock
 // ticks since boot, as /proc/<pid>/stat tells it.
-func getProcessStartTimeTicks(pid int, reader procFileReader) (string, error) {
+func getProcessStartTimeTicks(pid int, reader procFileReader) (uint64, error) {
 	stat, err := reader(pid)
 	if err != nil {
-		return "", fmt.Errorf("reading proc start time for %d pid: %w", pid, err)
+		return 0, fmt.Errorf("reading proc start time for %d pid: %w", pid, err)
 	}
 
 	_, startTime, err := ParseProcessStat(string(stat))
 	if err != nil {
-		return "", fmt.Errorf("invalid proc stat format for pid %d: %w", pid, err)
+		return 0, fmt.Errorf("invalid proc stat format for pid %d: %w", pid, err)
 	}
 
-	return strconv.FormatUint(startTime, 10), nil
+	return startTime, nil
 }
 
 // ParseProcessStat returns the parent process ID and the start time in clock

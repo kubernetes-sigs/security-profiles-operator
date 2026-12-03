@@ -219,32 +219,47 @@ func newApp() *cli.App {
 	return app
 }
 
-// record runs the `spoc record` subcommand.
-func record(ctx *cli.Context) error {
-	options, err := recorder.FromContext(ctx)
+// runCommand builds the options of a subcommand from the context and runs
+// it. A failure of the run gets wrapped with the provided text, unless it is
+// the exit code of spoc itself.
+func runCommand[O any](
+	ctx *cli.Context,
+	fromContext func(*cli.Context) (O, error),
+	failure string,
+	run func(O) error,
+) error {
+	options, err := fromContext(ctx)
 	if err != nil {
 		return fmt.Errorf("build options: %w", err)
 	}
 
-	if err := recorder.New(options).Run(); err != nil {
-		return fmt.Errorf("run recorder: %w", err)
+	err = run(options)
+	if err == nil {
+		return nil
 	}
 
-	return nil
+	// Only a cli.Exit returned as it is sets the exit code, like
+	// cli.HandleExitCoder checks it. A wrapped error with an exit code, like
+	// the *exec.ExitError of a lookup command, is a failure of spoc.
+	if _, ok := err.(cli.ExitCoder); ok { //nolint:errorlint // see above
+		return err
+	}
+
+	return fmt.Errorf("%s: %w", failure, err)
+}
+
+// record runs the `spoc record` subcommand.
+func record(ctx *cli.Context) error {
+	return runCommand(ctx, recorder.FromContext, "run recorder", func(o *recorder.Options) error {
+		return recorder.New(o).Run()
+	})
 }
 
 // merge runs the `spoc merge` subcommand.
 func merge(ctx *cli.Context) error {
-	options, err := merger.FromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("build options: %w", err)
-	}
-
-	if err := merger.New(options).Run(); err != nil {
-		return mergeError(err)
-	}
-
-	return nil
+	return runCommand(ctx, merger.FromContext, "launch merger", func(o *merger.Options) error {
+		return mergeError(merger.New(o).Run())
+	})
 }
 
 // mergeError maps the error of the merger onto the exit code of `spoc
@@ -255,110 +270,77 @@ func mergeError(err error) error {
 		return cli.Exit("", exitCodeBaseProfileOutdated)
 	}
 
-	return fmt.Errorf("launch merger: %w", err)
+	return err
 }
 
 // convert runs the `spoc convert` subcommand.
 func convert(ctx *cli.Context) error {
-	options, err := converter.FromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("build options: %w", err)
-	}
-
-	if err := converter.New(options).Run(); err != nil {
-		return fmt.Errorf("launch converter: %w", err)
-	}
-
-	return nil
+	return runCommand(
+		ctx,
+		converter.FromContext,
+		"launch converter",
+		func(o *converter.Options) error {
+			return converter.New(o).Run()
+		},
+	)
 }
 
 // install runs the `spoc install` subcommand.
 func install(ctx *cli.Context) error {
-	options, err := installer.FromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("build options: %w", err)
-	}
-
-	if err := installer.New(options, spocli.Logger()).Run(); err != nil {
-		return fmt.Errorf("launch installer: %w", err)
-	}
-
-	return nil
+	return runCommand(
+		ctx,
+		installer.FromContext,
+		"launch installer",
+		func(o *installer.Options) error {
+			return installer.New(o, spocli.Logger()).Run()
+		},
+	)
 }
 
 // remove runs the `spoc remove` subcommand.
 func remove(ctx *cli.Context) error {
-	options, err := installer.FromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("build options: %w", err)
-	}
-
-	if err := remover.New(options, spocli.Logger()).Run(); err != nil {
-		return fmt.Errorf("launch profile remover: %w", err)
-	}
-
-	return nil
+	return runCommand(
+		ctx,
+		installer.FromContext,
+		"launch profile remover",
+		func(o *installer.Options) error {
+			return remover.New(o, spocli.Logger()).Run()
+		},
+	)
 }
 
-// run runs the `spoc run` subcommand.
+// run runs the `spoc run` subcommand. The exit code of the command is passed
+// on, like a shell does.
 func run(ctx *cli.Context) error {
-	options, err := runner.FromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("build options: %w", err)
-	}
-
-	if err := runner.New(options).Run(); err != nil {
-		// Pass the exit code of the command on, like a shell does.
+	return runCommand(ctx, runner.FromContext, "launch runner", func(o *runner.Options) error {
+		err := runner.New(o).Run()
 		if code, exited := command.ExitCode(err); exited {
 			log.Printf("Command failed: %v", err)
 
 			return cli.Exit("", code)
 		}
 
-		return fmt.Errorf("launch runner: %w", err)
-	}
-
-	return nil
+		return err
+	})
 }
 
 // push runs the `spoc push` subcommand.
 func push(ctx *cli.Context) error {
-	options, err := pusher.FromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("build options: %w", err)
-	}
-
-	if err := pusher.New(options).Run(); err != nil {
-		return fmt.Errorf("run pusher: %w", err)
-	}
-
-	return nil
+	return runCommand(ctx, pusher.FromContext, "run pusher", func(o *pusher.Options) error {
+		return pusher.New(o).Run()
+	})
 }
 
 // sign runs the `spoc sign` subcommand.
 func sign(ctx *cli.Context) error {
-	options, err := signer.FromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("build options: %w", err)
-	}
-
-	if err := signer.New(options).Run(); err != nil {
-		return fmt.Errorf("run signer: %w", err)
-	}
-
-	return nil
+	return runCommand(ctx, signer.FromContext, "run signer", func(o *signer.Options) error {
+		return signer.New(o).Run()
+	})
 }
 
 // pull runs the `spoc pull` subcommand.
 func pull(ctx *cli.Context) error {
-	options, err := puller.FromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("build options: %w", err)
-	}
-
-	if err := puller.New(options).Run(); err != nil {
-		return fmt.Errorf("run puller: %w", err)
-	}
-
-	return nil
+	return runCommand(ctx, puller.FromContext, "run puller", func(o *puller.Options) error {
+		return puller.New(o).Run()
+	})
 }

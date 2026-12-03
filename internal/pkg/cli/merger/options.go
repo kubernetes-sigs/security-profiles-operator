@@ -18,8 +18,13 @@ package merger
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 
 	ucli "github.com/urfave/cli/v2"
+
+	"sigs.k8s.io/security-profiles-operator/internal/pkg/cli"
 )
 
 // Options define all possible options for the merger.
@@ -65,6 +70,20 @@ func FromContext(ctx *ucli.Context) (*Options, error) {
 	args := ctx.Args().Slice()
 	if len(args) == 0 {
 		return nil, errors.New("no profiles provided")
+	}
+
+	// A flag after the profiles is not parsed, but taken for a profile which
+	// does not exist.
+	for _, arg := range args {
+		if !cli.LooksLikeFlag(arg) {
+			continue
+		}
+
+		if _, err := os.Stat(arg); errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("profile %s does not exist: %s", arg, cli.FlagOrderHint)
+		} else if err != nil {
+			return nil, fmt.Errorf("profile %s: %w", arg, err)
+		}
 	}
 
 	options.inputFiles = args

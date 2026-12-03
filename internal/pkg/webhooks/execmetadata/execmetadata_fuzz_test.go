@@ -20,9 +20,11 @@ import (
 	"encoding/json"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -322,14 +324,17 @@ func getoptEnvShort(short string, args []string) ([]envOpt, []string, bool) {
 }
 
 // FuzzGetPodPatch feeds arbitrary pods into the pod patch, for node debugging
-// pods as well as ephemeral containers. Every patch adds an env list which
-// ends with the request UID.
+// pods as well as ephemeral containers. Applied to the pod, every patched env
+// keeps its other entries in order and ends with the only entry of the
+// request UID.
 func FuzzGetPodPatch(f *testing.F) {
 	for _, seed := range []struct {
 		subResource, object, oldObject string
 	}{
 		{"", `{"spec":{"containers":[{"name":"debugger"}]}}`, ""},
 		{"", `{"spec":{"containers":[{"name":"debugger","env":[{"name":"` + config.ExecRequestUIDEnvKey + `"}]}]}}`, ""},
+		{"", `{"spec":{"containers":[{"name":"d","env":[{"name":"A"},{"name":"` +
+			config.ExecRequestUIDEnvKey + `"},{"name":"B"},{"name":"` + config.ExecRequestUIDEnvKey + `"}]}]}}`, ""},
 		{"", `{"spec":{"containers":[]}}`, ""},
 		{
 			utils.EphemeralContainersSubResource,
@@ -347,25 +352,57 @@ func FuzzGetPodPatch(f *testing.F) {
 	}
 
 	handler := Handler{log: logr.Discard()}
+	uid := corev1.EnvVar{Name: config.ExecRequestUIDEnvKey, Value: fuzzUID}
 
 	f.Fuzz(func(t *testing.T, subResource string, object, oldObject []byte) {
 		patches, err := handler.getPodPatch(fuzzRequest(subResource, object, oldObject))
-		if err != nil {
+		if err != nil || len(patches) == 0 {
 			return
 		}
 
-		for _, patch := range patches {
-			require.Equal(t, "add", patch.Operation)
-			require.True(t, strings.HasSuffix(patch.Path, "/env"), patch.Path)
+		// The API server sends the pod as it encodes it, which the patch
+		// paths refer to.
+		pod := &corev1.Pod{}
+		require.NoError(t, json.Unmarshal(object, pod))
 
-			env, ok := patch.Value.([]corev1.EnvVar)
-			require.True(t, ok)
-			require.NotEmpty(t, env)
-			require.Equal(
-				t,
-				corev1.EnvVar{Name: config.ExecRequestUIDEnvKey, Value: fuzzUID},
-				env[len(env)-1],
-			)
+		raw, err := json.Marshal(pod)
+		require.NoError(t, err)
+
+		patchRaw, err := json.Marshal(patches)
+		require.NoError(t, err)
+
+		decoded, err := jsonpatch.DecodePatch(patchRaw)
+		require.NoError(t, err)
+
+		patchedRaw, err := decoded.Apply(raw)
+		require.NoError(t, err)
+
+		patched := &corev1.Pod{}
+		require.NoError(t, json.Unmarshal(patchedRaw, patched))
+
+		envs := func(p *corev1.Pod) map[string][]corev1.EnvVar {
+			byPath := map[string][]corev1.EnvVar{}
+			for i := range p.Spec.Containers {
+				byPath["/spec/containers/"+strconv.Itoa(i)+"/env"] = p.Spec.Containers[i].Env
+			}
+
+			for i := range p.Spec.EphemeralContainers {
+				byPath["/spec/ephemeralContainers/"+strconv.Itoa(i)+"/env"] = p.Spec.EphemeralContainers[i].Env
+			}
+
+			return byPath
+		}
+
+		before, after := envs(pod), envs(patched)
+
+		for _, patch := range patches {
+			envPath, _, _ := strings.Cut(patch.Path, "/env")
+			envPath += "/env"
+
+			want := slices.DeleteFunc(slices.Clone(before[envPath]), func(e corev1.EnvVar) bool {
+				return e.Name == config.ExecRequestUIDEnvKey
+			})
+			require.Equal(t, append(want, uid), after[envPath], envPath)
 		}
 	})
 }

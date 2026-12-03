@@ -81,23 +81,11 @@ func (p Handler) getNodeDebuggingPodPatch(
 		return patches, errors.New("failed to find a container")
 	}
 
-	container := podObject.Spec.Containers[0]
-	container.Env = removeExistingEnv(container.Env, config.ExecRequestUIDEnvKey)
-	container.Env = append(
-		container.Env,
-		corev1.EnvVar{Name: config.ExecRequestUIDEnvKey, Value: string(req.UID)},
-	)
+	patches = append(patches, envPatches(
+		"/spec/containers/0/env", podObject.Spec.Containers[0].Env, string(req.UID),
+	)...)
 
-	// "add" rather than "replace": Container.Env is omitempty, so the member is
-	// absent for a container that declares no environment variables and RFC 6902
-	// "replace" on a missing member is an error. "add" upserts in both cases.
-	patches = append(patches, jsonpatch.JsonPatchOperation{
-		Operation: "add",
-		Path:      "/spec/containers/0/env",
-		Value:     container.Env,
-	})
-
-	p.log.V(1).Info("podObject after mutate", "podObject", podObject)
+	p.log.V(1).Info("Patching the node debugging pod", "patches", patches)
 
 	return patches, nil
 }
@@ -133,29 +121,46 @@ func (p Handler) getEphemeralContainerPatch(
 			continue
 		}
 
-		container.Env = removeExistingEnv(container.Env, config.ExecRequestUIDEnvKey)
-		container.Env = append(
-			container.Env,
-			corev1.EnvVar{Name: config.ExecRequestUIDEnvKey, Value: string(req.UID)},
-		)
-
-		patches = append(patches, jsonpatch.JsonPatchOperation{
-			Operation: "add",
-			Path:      "/spec/ephemeralContainers/" + strconv.Itoa(i) + "/env",
-			Value:     container.Env,
-		})
+		patches = append(patches, envPatches(
+			"/spec/ephemeralContainers/"+strconv.Itoa(i)+"/env", container.Env, string(req.UID),
+		)...)
 	}
 
-	p.log.V(1).Info("podObject after mutate", "podObject", podObject)
+	p.log.V(1).Info("Patching the ephemeral containers", "patches", patches)
 
 	return patches, nil
 }
 
-// removeExistingEnv removes every environment variable with the key, so that
-// a duplicated one cannot shadow the variable which gets appended.
-func removeExistingEnv(env []corev1.EnvVar, key string) []corev1.EnvVar {
-	return slices.DeleteFunc(env, func(envVar corev1.EnvVar) bool {
-		return envVar.Name == key
+// envPatches returns the patch which sets the exec request UID in the env at
+// path. It removes every entry of the variable, so that a duplicated one
+// cannot shadow it, and appends one. The other entries stay untouched, so
+// that their fields which the vendored API does not know are kept.
+func envPatches(envPath string, env []corev1.EnvVar, uid string) []jsonpatch.JsonPatchOperation {
+	entry := corev1.EnvVar{Name: config.ExecRequestUIDEnvKey, Value: uid}
+
+	// "add" rather than "replace": Container.Env is omitempty, so the member
+	// is absent for a container that declares no environment variables, and
+	// RFC 6902 "replace" on a missing member is an error.
+	if len(env) == 0 {
+		return []jsonpatch.JsonPatchOperation{{
+			Operation: "add", Path: envPath, Value: []corev1.EnvVar{entry},
+		}}
+	}
+
+	patches := []jsonpatch.JsonPatchOperation{}
+
+	// From the last entry to the first one, so that the removals do not
+	// shift the indexes of the following ones.
+	for i, e := range slices.Backward(env) {
+		if e.Name == config.ExecRequestUIDEnvKey {
+			patches = append(patches, jsonpatch.JsonPatchOperation{
+				Operation: "remove", Path: envPath + "/" + strconv.Itoa(i),
+			})
+		}
+	}
+
+	return append(patches, jsonpatch.JsonPatchOperation{
+		Operation: "add", Path: envPath + "/-", Value: entry,
 	})
 }
 

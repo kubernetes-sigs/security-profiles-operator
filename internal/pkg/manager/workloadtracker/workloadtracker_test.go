@@ -537,7 +537,7 @@ func TestTrackAddsFinalizerWithoutReadingAgain(t *testing.T) {
 	require.Equal(t, []string{"pod-a"}, stored(t, c).Status.ActiveWorkloads)
 
 	// The object read from the API server, which needs no change.
-	require.NoError(t, util.RemoveFinalizer(t.Context(), c, stored(t, c), testFinalizer))
+	require.NoError(t, util.RemoveFinalizers(t.Context(), c, stored(t, c), testFinalizer))
 	require.NoError(t, sut.Track(t.Context(), testBinding(), "pod-a"))
 	require.Equal(t, 1, apiReads)
 	require.Equal(t, []string{testFinalizer}, stored(t, c).Finalizers)
@@ -688,7 +688,7 @@ func TestTrackFullCachedObject(t *testing.T) {
 	require.Zero(t, requests)
 
 	// Without the finalizer, it gets added.
-	require.NoError(t, util.RemoveFinalizer(t.Context(), c, cached, testFinalizer))
+	require.NoError(t, util.RemoveFinalizers(t.Context(), c, cached, testFinalizer))
 	require.NoError(t, sut.Track(t.Context(), stored(t, c), "pod-x"))
 	require.Contains(t, stored(t, c).Finalizers, testFinalizer)
 	require.NotContains(t, stored(t, c).Status.ActiveWorkloads, "pod-x")

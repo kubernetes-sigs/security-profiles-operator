@@ -413,20 +413,29 @@ func (r *recordingStatusReconciler) recordingsWritingProfile(
 }
 
 // enricherProfileEvents passes the creation and deletion of the log enricher
-// profile and the start of its deletion.
+// profile, the start of its deletion and its first status, which are the
+// changes of bindata.GetLogEnricherProfileState.
 func enricherProfileEvents() predicate.Funcs {
 	isEnricherProfile := func(obj client.Object) bool {
 		return obj.GetName() == config.LogEnricherProfile
 	}
 
+	hasStatus := func(obj client.Object) bool {
+		profile, ok := obj.(*seccompprofileapi.SeccompProfile)
+
+		return ok && profile.Status.Status != ""
+	}
+
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return isEnricherProfile(e.Object) },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return isEnricherProfile(e.ObjectNew) &&
-				e.ObjectOld.GetDeletionTimestamp().
-					IsZero() !=
-					e.ObjectNew.GetDeletionTimestamp().
-						IsZero()
+			if !isEnricherProfile(e.ObjectNew) {
+				return false
+			}
+
+			return e.ObjectOld.GetDeletionTimestamp().IsZero() !=
+				e.ObjectNew.GetDeletionTimestamp().IsZero() ||
+				hasStatus(e.ObjectOld) != hasStatus(e.ObjectNew)
 		},
 		DeleteFunc:  func(e event.DeleteEvent) bool { return isEnricherProfile(e.Object) },
 		GenericFunc: func(event.GenericEvent) bool { return false },

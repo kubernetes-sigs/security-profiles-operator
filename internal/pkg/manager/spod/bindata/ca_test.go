@@ -155,6 +155,14 @@ func TestIsCertManagerResourceName(t *testing.T) {
 
 	require.Equal(t, 3, count)
 
+	// A static webhook configuration deploys the webhook certificate itself.
+	names := []string{}
+	for _, obj := range GetCertManagerResources("test-namespace").WithoutWebhookCert().objects() {
+		names = append(names, obj.GetName())
+	}
+
+	require.Equal(t, []string{issuerName, metricsCert.Name}, names)
+
 	// Names close to the ones of the resources, like the ones of the secrets
 	// of the certificates, must not match.
 	for _, name := range []string{

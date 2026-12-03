@@ -243,3 +243,19 @@ func TestFromContext(t *testing.T) {
 		})
 	}
 }
+
+func TestIgnoredSignerFlags(t *testing.T) {
+	t.Parallel()
+
+	options := Default()
+	options.keyRef = "key.pub"
+	options.trustedRootPath = "root.json"
+	require.Empty(t, options.ignoredSignerFlags())
+
+	options.disableSignatureVerification = true
+	require.Equal(t, []string{"--" + FlagKey, "--" + FlagTrustedRoot}, options.ignoredSignerFlags())
+
+	options = Default()
+	options.disableSignatureVerification = true
+	require.Empty(t, options.ignoredSignerFlags())
+}

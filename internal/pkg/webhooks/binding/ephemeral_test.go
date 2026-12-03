@@ -174,6 +174,118 @@ func TestUpdatePodEphemeralContainers(t *testing.T) {
 	)
 }
 
+// The annotation of a pod which gets ephemeral containers lists the bindings
+// of its creation, so it cannot tell a reinvocation apart. A debug container
+// which sets the winning profile itself gets the conflict warning and event
+// like any other, the API server drops identical warnings of one request.
+func TestUpdatePodEphemeralConflictWarnings(t *testing.T) {
+	t.Parallel()
+
+	bindings := []profilebindingapi.ProfileBinding{
+		seccompBinding("old", "old-profile", "debug", 1),
+		seccompBinding("new", "new-profile", "debug", 2),
+	}
+
+	oldPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pod"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app"}}},
+	}
+
+	oldProfile := "old-profile"
+
+	for _, tc := range []struct {
+		name string
+		sc   *corev1.SecurityContext
+	}{
+		{name: "without profile"},
+		{
+			name: "with the winning profile",
+			sc: &corev1.SecurityContext{SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeLocalhost, LocalhostProfile: &oldProfile,
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mock := &bindingfakes.FakeImpl{}
+			mock.GetSeccompProfileCalls(localhostSeccompProfiles)
+
+			newPod := oldPod.DeepCopy()
+			newPod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
+				EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+					Name: "debugger", Image: "debug", SecurityContext: tc.sc,
+				},
+			}}
+
+			recorder := events.NewFakeRecorder(10)
+			binder := newTestBinder(t, mock)
+			binder.record = utils.NewSafeRecorder(recorder)
+
+			_, warnings, resp := binder.updatePod(t.Context(), bindings, &admission.Request{
+				AdmissionRequest: admissionv1.AdmissionRequest{
+					Operation:   admissionv1.Update,
+					SubResource: utils.EphemeralContainersSubResource,
+					Object:      rawObject(t, newPod),
+					OldObject:   rawObject(t, oldPod),
+				},
+			})
+			require.True(t, resp == nil || resp.Allowed)
+			require.Len(t, warnings, 1)
+			require.Len(t, recorder.Events, 1)
+		})
+	}
+}
+
+// A binding to a disabled profile makes the debug container fail to start,
+// so the warning is kept for ephemeral containers, also if the binding does
+// not change them because they carry the profile already.
+func TestUpdatePodEphemeralWarnsAboutDisabledProfile(t *testing.T) {
+	t.Parallel()
+
+	const localhost = "operator/disabled.json"
+
+	mock := &bindingfakes.FakeImpl{}
+	mock.GetSeccompProfileReturns(&seccompprofileapi.SeccompProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "disabled"},
+		Status: seccompprofileapi.SeccompProfileStatus{
+			StatusBase: profilebaseapi.StatusBase{
+				Status: secprofnodestatusapi.ProfileStateDisabled,
+			},
+			LocalhostProfile: localhost,
+		},
+	}, nil)
+
+	oldPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pod"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app"}}},
+	}
+
+	newPod := oldPod.DeepCopy()
+	newPod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
+		EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+			Name: "debugger", Image: "debug",
+			SecurityContext: &corev1.SecurityContext{SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeLocalhost, LocalhostProfile: new(localhost),
+			}},
+		},
+	}}
+
+	_, warnings, resp := newTestBinder(t, mock).updatePod(
+		t.Context(),
+		[]profilebindingapi.ProfileBinding{seccompBinding("binding", "disabled", "debug", 1)},
+		&admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Operation:   admissionv1.Update,
+			SubResource: utils.EphemeralContainersSubResource,
+			Object:      rawObject(t, newPod),
+			OldObject:   rawObject(t, oldPod),
+		}},
+	)
+	require.True(t, resp == nil || resp.Allowed)
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], "which is disabled and not installed on the nodes")
+}
+
 func TestHandleEphemeralContainersPatch(t *testing.T) {
 	t.Parallel()
 

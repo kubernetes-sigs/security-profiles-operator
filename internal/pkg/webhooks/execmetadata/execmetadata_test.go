@@ -207,11 +207,13 @@ func TestHandler_Handle(t *testing.T) {
 			want: admission.Response{
 				Patches: []gomodulesjsonpatch.JsonPatchOperation{
 					{
+						Operation: "remove",
+						Path:      "/spec/ephemeralContainers/0/env/0",
+					},
+					{
 						Operation: "add",
-						Path:      "/spec/ephemeralContainers/0/env",
-						Value: []corev1.EnvVar{
-							{Name: "SPO_EXEC_REQUEST_UID", Value: "test-uid"},
-						},
+						Path:      "/spec/ephemeralContainers/0/env/-",
+						Value:     corev1.EnvVar{Name: "SPO_EXEC_REQUEST_UID", Value: "test-uid"},
 					},
 				},
 				AdmissionResponse: admissionv1.AdmissionResponse{
@@ -370,6 +372,52 @@ func TestHandlerPatchAppliesToContainerWithoutEnv(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The patch only removes the entries of the variable and appends one, so the
+// other entries keep the fields which the vendored API does not know.
+func TestHandlerPatchKeepsUnknownEnvFields(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{"spec":{"containers":[{"name":"debugger","env":[` +
+		`{"name":"A","value":"a","futureField":"kept"},` +
+		`{"name":"SPO_EXEC_REQUEST_UID","value":"old"},` +
+		`{"name":"B","value":"b"},` +
+		`{"name":"SPO_EXEC_REQUEST_UID","value":"older"}]}]}}`)
+
+	req := getPodAdmRequest(t, &corev1.Pod{}, "")
+	req.Object.Raw = raw
+
+	resp := Handler{
+		log: logr.Discard(),
+	}.Handle(
+		t.Context(),
+		admission.Request{AdmissionRequest: req},
+	)
+	require.True(t, resp.Allowed)
+
+	patchRaw, err := json.Marshal(resp.Patches)
+	require.NoError(t, err)
+
+	patch, err := jsonpatch.DecodePatch(patchRaw)
+	require.NoError(t, err)
+
+	patched, err := patch.Apply(raw)
+	require.NoError(t, err)
+
+	var result struct {
+		Spec struct {
+			Containers []struct {
+				Env []map[string]string `json:"env"`
+			} `json:"containers"`
+		} `json:"spec"`
+	}
+	require.NoError(t, json.Unmarshal(patched, &result))
+	require.Equal(t, []map[string]string{
+		{"name": "A", "value": "a", "futureField": "kept"},
+		{"name": "B", "value": "b"},
+		{"name": config.ExecRequestUIDEnvKey, "value": "test-uid"},
+	}, result.Spec.Containers[0].Env)
 }
 
 // Only ephemeral containers which get added by the request must be patched,

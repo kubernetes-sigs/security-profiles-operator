@@ -19,6 +19,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -213,4 +215,33 @@ func TestMergeError(t *testing.T) {
 	err = mergeError(errOther)
 	require.ErrorIs(t, err, errOther)
 	require.NotErrorAs(t, err, &exitErr)
+}
+
+func TestRunCommand(t *testing.T) {
+	t.Parallel()
+
+	ctx := cli.NewContext(cli.NewApp(), nil, nil)
+	options := func(*cli.Context) (string, error) { return "options", nil }
+
+	require.NoError(t, runCommand(ctx, options, "run", func(string) error { return nil }))
+
+	errOptions := errors.New("bad options")
+	err := runCommand(ctx, func(*cli.Context) (string, error) { return "", errOptions }, "run",
+		func(string) error { return nil })
+	require.ErrorIs(t, err, errOptions)
+	require.ErrorContains(t, err, "build options")
+
+	exit := cli.Exit("", 3)
+	require.Equal(t, exit, runCommand(ctx, options, "run", func(string) error { return exit }))
+
+	// The exit status of a lookup command is a failure of spoc, not its exit
+	// code.
+	exitErr := exec.CommandContext(t.Context(), "sh", "-c", "exit 2").Run()
+	err = runCommand(ctx, options, "run", func(string) error {
+		return fmt.Errorf("lookup: %w", exitErr)
+	})
+	require.ErrorContains(t, err, "run: lookup: exit status 2")
+
+	_, isExit := err.(cli.ExitCoder) //nolint:errorlint // like cli.HandleExitCoder
+	require.False(t, isExit)
 }

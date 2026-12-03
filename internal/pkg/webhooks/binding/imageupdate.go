@@ -115,7 +115,10 @@ func (v *imageUpdateValidator) Handle(
 		return admission.Allowed("images unchanged")
 	}
 
-	bindings, err := v.binder.ListProfileBindings(ctx, client.InNamespace(req.Namespace))
+	// The bindings are only read, so the cache does not have to copy them.
+	bindings, err := v.binder.ListProfileBindings(
+		ctx, client.InNamespace(req.Namespace), client.UnsafeDisableDeepCopy,
+	)
 	if err != nil {
 		v.log.Error(err, "could not list profile bindings")
 

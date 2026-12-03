@@ -176,6 +176,16 @@ func (s *testSigstore) logEntryWithProof(
 	body, err := rekortypes.CanonicalizeEntry(ctx, versioned)
 	require.NoError(t, err)
 
+	return s.logEntryForBody(t, kind, version, body, withProof)
+}
+
+// logEntryForBody creates the transparency log entry of the canonicalized
+// body, see logEntryWithProof.
+func (s *testSigstore) logEntryForBody(
+	t *testing.T, kind, version string, body []byte, withProof bool,
+) *protorekor.TransparencyLogEntry {
+	t.Helper()
+
 	logID, err := s.vs.RekorLogID()
 	require.NoError(t, err)
 
@@ -284,6 +294,61 @@ func (r *testRekor) GetTransparencyLogEntry(
 		PublicKeyBytes: [][]byte{keyOrCertPEM},
 		PKIFormat:      string(pki.X509),
 	}, true)
+
+	material := bundle.GetVerificationMaterial()
+	material.TlogEntries = append(material.GetTlogEntries(), entry)
+
+	return nil
+}
+
+// testRekorAnyHash logs DSSE envelopes like testRekor, but writes the
+// canonicalized entry itself. Rekor v1 verifies the envelope with SHA256 when
+// it creates the entry, while cosign v3 signs with the hash of the key, like
+// SHA384 for P-384. The verifiers only compare the entry with the bundle.
+type testRekorAnyHash struct {
+	t        *testing.T
+	sigstore *testSigstore
+}
+
+func (r *testRekorAnyHash) GetTransparencyLogEntry(
+	_ context.Context, keyOrCertPEM []byte, bundle *protobundle.Bundle,
+) error {
+	envelope := bundle.GetDsseEnvelope()
+
+	envelopeJSON, err := protojson.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+
+	type hash struct {
+		Algorithm string `json:"algorithm"`
+		Value     string `json:"value"`
+	}
+
+	envelopeHash := sha256.Sum256(envelopeJSON)
+	payloadHash := sha256.Sum256(envelope.GetPayload())
+
+	body, err := json.Marshal(map[string]any{
+		"apiVersion": "0.0.1",
+		"kind":       "dsse",
+		"spec": map[string]any{
+			"envelopeHash": hash{"sha256", hex.EncodeToString(envelopeHash[:])},
+			"payloadHash":  hash{"sha256", hex.EncodeToString(payloadHash[:])},
+			"signatures": []map[string]string{
+				{
+					"signature": base64.StdEncoding.EncodeToString(
+						envelope.GetSignatures()[0].GetSig(),
+					),
+					"verifier": base64.StdEncoding.EncodeToString(keyOrCertPEM),
+				},
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	entry := r.sigstore.logEntryForBody(r.t, "dsse", "0.0.1", body, true)
 
 	material := bundle.GetVerificationMaterial()
 	material.TlogEntries = append(material.GetTlogEntries(), entry)
@@ -596,6 +661,23 @@ func (s *testSigstore) keyBundle(
 ) (bundle []byte, publicKeyPath string) {
 	t.Helper()
 
+	return s.keyBundleWithAlgorithm(
+		t,
+		subject,
+		predicateType,
+		protocommon.PublicKeyDetails_PUBLIC_KEY_DETAILS_UNSPECIFIED,
+	)
+}
+
+// keyBundleWithAlgorithm is keyBundle with a key of the algorithm, which
+// signs with the hash of the algorithm like cosign v3 does. The unspecified
+// algorithm is the default one of the signing library.
+func (s *testSigstore) keyBundleWithAlgorithm(
+	t *testing.T, subject digest.Digest, predicateType string,
+	algorithm protocommon.PublicKeyDetails,
+) (bundle []byte, publicKeyPath string) {
+	t.Helper()
+
 	statement, err := signatureStatement(subject)
 	require.NoError(t, err)
 
@@ -605,12 +687,17 @@ func (s *testSigstore) keyBundle(
 		)
 	}
 
-	keypair, err := sign.NewEphemeralKeypair(nil)
+	keypair, err := sign.NewEphemeralKeypair(&sign.EphemeralKeypairOptions{Algorithm: algorithm})
 	require.NoError(t, err)
+
+	var rekor sign.Transparency = &testRekor{t: t, sigstore: s}
+	if algorithm != protocommon.PublicKeyDetails_PUBLIC_KEY_DETAILS_UNSPECIFIED {
+		rekor = &testRekorAnyHash{t: t, sigstore: s}
+	}
 
 	signed, err := sign.Bundle(
 		&sign.DSSEData{Data: statement, PayloadType: inTotoPayloadType}, keypair,
-		sign.BundleOptions{TransparencyLogs: []sign.Transparency{&testRekor{t: t, sigstore: s}}},
+		sign.BundleOptions{TransparencyLogs: []sign.Transparency{rekor}},
 	)
 	require.NoError(t, err)
 
@@ -771,6 +858,104 @@ func TestVerifyKeyBundle(t *testing.T) {
 		KeyRef:          otherPublicKey,
 	})
 	require.ErrorContains(t, err, "verify signature")
+}
+
+// TestVerifyKeyCurves verifies the legacy signatures of P-384 and P-521 keys,
+// which cosign v2 hashed with SHA256 on every curve.
+func TestVerifyKeyCurves(t *testing.T) {
+	t.Parallel()
+
+	host := testRegistry(t, true)
+	sigstore := newTestSigstore(t)
+	sut := New(logr.Discard())
+
+	for _, tc := range []struct {
+		name  string
+		curve elliptic.Curve
+	}{
+		{"p384", elliptic.P384()},
+		{"p521", elliptic.P521()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			key, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
+			require.NoError(t, err)
+
+			otherKey, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
+			require.NoError(t, err)
+
+			name := "curves/" + tc.name
+			subject := pushUnsigned(t, sut, host, name)
+			signedPayload := legacyPayload(t, host+"/"+name, subject.Digest)
+			attachLegacySignatures(
+				t, testRepository(t, host, name), subject.Digest, signedPayload,
+				sigstore.keyLegacySignature(t, signedPayload, key),
+			)
+
+			pull := func(publicKey crypto.PublicKey) error {
+				_, err := sut.Pull(t.Context(), host+"/"+name+":v1", "", "", nil, &PullOptions{
+					PlainHTTP:       true,
+					TrustedRootPath: sigstore.trustedRootPath,
+					KeyRef:          writePublicKey(t, publicKey),
+				})
+
+				return err
+			}
+
+			require.NoError(t, pull(key.Public()))
+			require.ErrorContains(t, pull(otherKey.Public()), "verify signature")
+		})
+	}
+}
+
+// TestVerifyKeyCurveBundles verifies the bundles which cosign v3 signs with
+// P-384 and P-521 keys, which use the hash of the curve, SHA384 and SHA512.
+func TestVerifyKeyCurveBundles(t *testing.T) {
+	t.Parallel()
+
+	host := testRegistry(t, true)
+	sigstore := newTestSigstore(t)
+	sut := New(logr.Discard())
+
+	for _, tc := range []struct {
+		name      string
+		algorithm protocommon.PublicKeyDetails
+	}{
+		{"p384", protocommon.PublicKeyDetails_PKIX_ECDSA_P384_SHA_384},
+		{"p521", protocommon.PublicKeyDetails_PKIX_ECDSA_P521_SHA_512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			name := "curve-bundles/" + tc.name
+			subject := pushUnsigned(t, sut, host, name)
+
+			bundle, publicKey := sigstore.keyBundleWithAlgorithm(
+				t, subject.Digest, cosignSignPredicateType, tc.algorithm,
+			)
+			require.NoError(t, sut.attachSignatureBundle(
+				t.Context(), testRepository(t, host, name), &subject, bundle,
+			))
+
+			_, otherKey := sigstore.keyBundleWithAlgorithm(
+				t, subject.Digest, cosignSignPredicateType, tc.algorithm,
+			)
+
+			pull := func(keyRef string) error {
+				_, err := sut.Pull(t.Context(), host+"/"+name+":v1", "", "", nil, &PullOptions{
+					PlainHTTP:       true,
+					TrustedRootPath: sigstore.trustedRootPath,
+					KeyRef:          keyRef,
+				})
+
+				return err
+			}
+
+			require.NoError(t, pull(publicKey))
+			require.ErrorContains(t, pull(otherKey), "verify signature")
+		})
+	}
 }
 
 // TestVerifyLegacySignatures verifies the signature tags cosign v2 and older

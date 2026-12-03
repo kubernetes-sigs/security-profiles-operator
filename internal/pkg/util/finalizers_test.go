@@ -91,7 +91,7 @@ func TestRemoveFinalizer(t *testing.T) {
 		c := fake.NewClientBuilder().
 			WithScheme(utiltest.NewScheme(t)).WithObjects(obj.DeepCopy()).Build()
 
-		require.NoError(t, RemoveFinalizer(t.Context(), c, obj, "test-finalizer"))
+		require.NoError(t, RemoveFinalizers(t.Context(), c, obj, "test-finalizer"))
 		require.Equal(t, []string{"other"}, obj.GetFinalizers())
 	})
 
@@ -102,7 +102,7 @@ func TestRemoveFinalizer(t *testing.T) {
 		c := fake.NewClientBuilder().
 			WithScheme(utiltest.NewScheme(t)).WithObjects(obj.DeepCopy()).Build()
 
-		require.NoError(t, RemoveFinalizer(t.Context(), c, obj, "test-finalizer"))
+		require.NoError(t, RemoveFinalizers(t.Context(), c, obj, "test-finalizer"))
 		require.Equal(t, []string{"other"}, obj.GetFinalizers())
 	})
 
@@ -111,7 +111,7 @@ func TestRemoveFinalizer(t *testing.T) {
 
 		c := fake.NewClientBuilder().WithScheme(utiltest.NewScheme(t)).Build()
 
-		require.Error(t, RemoveFinalizer(t.Context(), c, testConfigMap(), "test-finalizer"))
+		require.Error(t, RemoveFinalizers(t.Context(), c, testConfigMap(), "test-finalizer"))
 	})
 }
 
@@ -267,7 +267,7 @@ func TestPatchDidNotApplyIsConflict(t *testing.T) {
 				}).
 				Build()
 
-			err := RemoveFinalizer(t.Context(), c, obj, "first")
+			err := RemoveFinalizers(t.Context(), c, obj, "first")
 			require.Error(t, err)
 			require.Equal(t, tc.wantConflict, kerrors.IsConflict(err), err)
 			require.Equal(t, tc.wantConflict, IsNotFoundOrConflict(err), err)
@@ -301,6 +301,10 @@ func TestGetFinalizerNodeString(t *testing.T) {
 		require.True(t, strings.HasPrefix(got, longName[:nodeFinalizerHashPrefixLen]+"-"))
 		require.Empty(t, content.IsLabelKey(got))
 		require.Equal(t, got, GetFinalizerNodeString(longName), "shortening is deterministic")
+
+		// The daemons find their finalizers on the profiles by this name, so
+		// it must not change between releases.
+		require.Equal(t, "nnnnnnnnnnnnnnnn-1be63cc0bde6bd45dcbb205b96a7e699159348-deleted", got)
 	})
 
 	t.Run("a name at exactly the limit still fits", func(t *testing.T) {

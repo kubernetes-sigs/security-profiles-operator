@@ -17,6 +17,8 @@ limitations under the License.
 package recordingtracker
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -29,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -216,6 +219,61 @@ func reconcileStatus(
 
 	return updated.Status.GetReadyCondition(), conflict
 }
+
+// The checks which do not need the SPOD do not read it, so that a failing
+// read does not break them.
+func TestRecordingStatusReadsSPODOnlyWhenNeeded(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		env     recorderEnv
+		wantErr bool
+	}{
+		"recorder enabled by the environment": {env: recorderEnv{bpfRecorder: true}},
+		"recorder enabled by the SPOD":        {wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			recording := statusRecording(profilerecordingapi.ProfileRecorderBpf)
+
+			c := fake.NewClientBuilder().
+				WithScheme(utiltest.NewScheme(t)).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(
+						ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+						obj client.Object, opts ...client.GetOption,
+					) error {
+						if _, ok := obj.(*spodapi.SecurityProfilesOperatorDaemon); ok {
+							return errSPODRead
+						}
+
+						return cl.Get(ctx, key, obj, opts...)
+					},
+				}).
+				Build()
+
+			r := &recordingStatusReconciler{
+				client:            c,
+				reader:            c,
+				log:               logr.Discard(),
+				operatorNamespace: testOperatorNamespace,
+				env:               tc.env,
+			}
+
+			_, err := r.readyCondition(t.Context(), recording)
+			if tc.wantErr {
+				require.ErrorIs(t, err, errSPODRead)
+
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
+
+var errSPODRead = errors.New("read SPOD")
 
 func TestRecordingStatusReportsDisabledRecorder(t *testing.T) {
 	t.Parallel()
@@ -968,6 +1026,22 @@ func TestEnricherProfileEvents(t *testing.T) {
 	require.True(t, pred.Delete(event.DeleteEvent{Object: profile}))
 	require.False(t, pred.Update(event.UpdateEvent{ObjectOld: profile, ObjectNew: profile}))
 	require.True(t, pred.Update(event.UpdateEvent{ObjectOld: profile, ObjectNew: deleting}))
+
+	// The first status makes the profile available to the recording webhook.
+	withoutStatus := enricherProfile()
+	withoutStatus.Status.Status = ""
+	terminating := enricherProfile()
+	terminating.Status.Status = secprofnodestatusapi.ProfileStateTerminating
+
+	require.True(t, pred.Update(event.UpdateEvent{ObjectOld: withoutStatus, ObjectNew: profile}))
+	require.True(t, pred.Update(event.UpdateEvent{ObjectOld: profile, ObjectNew: withoutStatus}))
+	require.False(t, pred.Update(event.UpdateEvent{ObjectOld: profile, ObjectNew: terminating}))
+
+	otherWithStatus := seccompProfile("other", nil)
+	otherWithStatus.Status.Status = secprofnodestatusapi.ProfileStateInstalled
+	require.False(t, pred.Update(event.UpdateEvent{
+		ObjectOld: seccompProfile("other", nil), ObjectNew: otherWithStatus,
+	}))
 }
 
 // Profiles which are created, deleted or relabeled can change the conflicts of

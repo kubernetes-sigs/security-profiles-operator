@@ -326,7 +326,7 @@ func (r *PolicyMergeReconciler) releaseRecording(
 	recording.SetNamespace(profileRecording.GetNamespace())
 
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		return util.RemoveFinalizer(
+		return util.RemoveFinalizers(
 			ctx,
 			r.writeClient(),
 			recording,

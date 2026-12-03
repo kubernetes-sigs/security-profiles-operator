@@ -929,6 +929,74 @@ func TestHandleConflictingRecordings(t *testing.T) {
 	}
 }
 
+// A reinvocation of the webhook, after a later webhook changed the pod, sees
+// the recording annotations of the first invocation, which recorded the
+// events already, so they must not be recorded again.
+func TestHandleReinvocationRecordsNoEvents(t *testing.T) {
+	t.Parallel()
+
+	recording := func(name string, created int64) profilerecordingapi.ProfileRecording {
+		return profilerecordingapi.ProfileRecording{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "ns",
+				CreationTimestamp: metav1.Unix(created, 0),
+			},
+			Spec: profilerecordingapi.ProfileRecordingSpec{
+				Kind:        profilerecordingapi.ProfileRecordingKindSeccompProfile,
+				Recorder:    profilerecordingapi.ProfileRecorderLogs,
+				PodSelector: selectAll,
+			},
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		reinvoked bool
+		events    int
+	}{
+		// The conflict with the newer recording and the privileged
+		// container.
+		{name: "first invocation", events: 2},
+		{name: "reinvocation", reinvoked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mock := &recordingfakes.FakeImpl{}
+			mock.ListProfileRecordingsReturns(&profilerecordingapi.ProfileRecordingList{
+				Items: []profilerecordingapi.ProfileRecording{
+					recording("older", 1), recording("newer", 2),
+				},
+			}, nil)
+
+			pod := testPod.DeepCopy()
+			pod.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{
+				Privileged: new(true),
+			}
+
+			if tc.reinvoked {
+				pod.Annotations = map[string]string{
+					config.SeccompProfileRecordLogsAnnotationKey + "container": "older_container_abcde_1661693966",
+				}
+			}
+
+			sut := newTestRecorder(t, mock)
+			recorder := events.NewFakeRecorder(10)
+			sut.record = utils.NewSafeRecorder(recorder)
+
+			resp := sut.Handle(t.Context(), admission.Request{
+				AdmissionRequest: admissionv1.AdmissionRequest{
+					Operation: admissionv1.Create,
+					Object:    rawPod(t, pod),
+				},
+			})
+			require.True(t, resp.Allowed)
+			require.Len(t, recorder.Events, tc.events)
+		})
+	}
+}
+
 // A recording which is being deleted does not record new pods, so that it
 // does not keep getting used while pods get created, and the next recording
 // which selects the container records it instead.

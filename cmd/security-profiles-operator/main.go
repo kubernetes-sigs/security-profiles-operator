@@ -74,6 +74,7 @@ import (
 	selinuxprofilev1 "sigs.k8s.io/security-profiles-operator/api/selinuxprofile/v1"
 	spodv1 "sigs.k8s.io/security-profiles-operator/api/spod/v1"
 	"sigs.k8s.io/security-profiles-operator/cmd"
+	spocli "sigs.k8s.io/security-profiles-operator/internal/pkg/cli"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/cli/command"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/config"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/controller"
@@ -1331,46 +1332,9 @@ func newTLSConfig(
 
 	// Apply TLS profile based on platform and adherence policy
 	if isOpenShift {
-		if libgocrypto.ShouldHonorClusterTLSProfile(initialTLSAdherencePolicy) {
-			setupLog.Info(
-				"honoring cluster TLS profile",
-				"adherence-policy",
-				initialTLSAdherencePolicy,
-			)
-
-			tlsConfigFunc, unsupported := tlspkg.NewTLSConfigFromProfile(initialTLSProfile)
-			if len(unsupported) > 0 {
-				setupLog.Info(
-					"TLS profile contains unsupported ciphers or groups",
-					"unsupported",
-					unsupported,
-				)
-			}
-
-			tlsOptions = append(tlsOptions, tlsConfigFunc)
-		} else {
-			setupLog.Info(
-				"using default OpenShift TLS configuration",
-				"adherence-policy",
-				initialTLSAdherencePolicy,
-			)
-			// Apply OpenShift's default TLS profile when adherence policy does not require honoring cluster settings
-			defaultProfile := configv1.TLSProfiles[libgocrypto.DefaultTLSProfileType]
-			if defaultProfile != nil {
-				defaultTLSConfig, unsupported := tlspkg.NewTLSConfigFromProfile(
-					*defaultProfile,
-				)
-				if len(unsupported) > 0 {
-					setupLog.Info(
-						"default TLS configuration contains unsupported ciphers or groups",
-						"unsupported",
-						unsupported,
-					)
-				}
-
-				tlsOptions = append(tlsOptions, defaultTLSConfig)
-			}
-		}
+		tlsOptions = append(
+			tlsOptions, openShiftTLSOptions(initialTLSProfile, initialTLSAdherencePolicy)...,
+		)
 	} else {
 		// On non-OpenShift clusters, use Go's built-in TLS defaults with minimum TLS 1.2
 		// Don't apply OpenShift's cipher suite list to avoid breaking vanilla Kubernetes clients
@@ -1387,6 +1351,37 @@ func newTLSConfig(
 		adherencePolicy: initialTLSAdherencePolicy,
 		isOpenShift:     isOpenShift,
 	}
+}
+
+// openShiftTLSOptions returns the TLS options of the cluster TLS profile if
+// the adherence policy says to honor it, and of the default OpenShift profile
+// otherwise.
+func openShiftTLSOptions(
+	profile configv1.TLSProfileSpec,
+	policy configv1.TLSAdherencePolicy,
+) []func(*tls.Config) {
+	source := "cluster"
+
+	if !libgocrypto.ShouldHonorClusterTLSProfile(policy) {
+		defaultProfile := configv1.TLSProfiles[libgocrypto.DefaultTLSProfileType]
+		if defaultProfile == nil {
+			return nil
+		}
+
+		profile, source = *defaultProfile, "default"
+	}
+
+	setupLog.Info("Using the OpenShift TLS profile", "profile", source, "adherence-policy", policy)
+
+	option, unsupported := tlspkg.NewTLSConfigFromProfile(profile)
+	if len(unsupported) > 0 {
+		setupLog.Info(
+			"TLS profile contains unsupported ciphers or groups",
+			"profile", source, "unsupported", unsupported,
+		)
+	}
+
+	return []func(*tls.Config){option}
 }
 
 // secureMetricsOptions returns the metrics server options of the manager and
@@ -1630,10 +1625,12 @@ func getJsonEnricher(ctx *cli.Context, info *version.Info) (*enricher.JsonEnrich
 
 	opts := &enricher.JsonEnricherOptions{}
 
-	if auditLogIntervalSeconds := ctx.Int(
-		auditLogIntervalSecondsParam,
-	); auditLogIntervalSeconds > 0 {
+	switch auditLogIntervalSeconds := ctx.Int(auditLogIntervalSecondsParam); {
+	case auditLogIntervalSeconds > 0:
 		opts.AuditFreq = time.Duration(auditLogIntervalSeconds) * time.Second
+	case auditLogIntervalSeconds < 0:
+		setupLog.Info("Ignoring the negative audit interval, using the default",
+			"flag", "--"+auditLogIntervalSecondsParam, "value", auditLogIntervalSeconds)
 	}
 
 	if auditLogPath := ctx.String(auditLogPathParam); auditLogPath != "" {
@@ -2029,12 +2026,6 @@ func runSpoc(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	return nil
 }
 
-// forwardedSpocSignals are the signals which this process forwards to spoc
-// instead of terminating, so that spoc is not left behind.
-var forwardedSpocSignals = []os.Signal{
-	os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT,
-}
-
 // runForwardingSignals runs the command and waits for it, while this process
 // forwards the signals which would terminate it to the command: spoc handles
 // them itself, for example by writing the recorded profile, and must not be
@@ -2046,8 +2037,9 @@ var forwardedSpocSignals = []os.Signal{
 func runForwardingSignals(c *exec.Cmd, stderr io.Writer) error {
 	// Subscribe before the start, a signal in between would otherwise
 	// terminate this process and leave spoc running.
-	signals := make(chan os.Signal, len(forwardedSpocSignals))
-	signal.Notify(signals, forwardedSpocSignals...)
+	// The signals which terminate spoc by default, which it handles itself.
+	signals := make(chan os.Signal, len(spocli.TerminationSignals))
+	signal.Notify(signals, spocli.TerminationSignals...)
 
 	if err := c.Start(); err != nil {
 		signal.Stop(signals)

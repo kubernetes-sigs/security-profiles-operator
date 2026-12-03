@@ -18,6 +18,7 @@ package cli
 
 import (
 	"log"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/config"
@@ -28,9 +29,29 @@ import (
 // instead of with its flag, gets noticed this way. Rejecting them would change
 // the exit code of invocations which work today.
 func WarnExtraArgs(args []string, n int) {
-	if len(args) > n {
-		log.Printf("Ignoring extra arguments: %s", strings.Join(args[n:], " "))
+	if len(args) <= n {
+		return
 	}
+
+	extra := args[n:]
+	if slices.ContainsFunc(extra, LooksLikeFlag) {
+		log.Printf("Ignoring extra arguments: %s (%s)", strings.Join(extra, " "), FlagOrderHint)
+
+		return
+	}
+
+	log.Printf("Ignoring extra arguments: %s", strings.Join(extra, " "))
+}
+
+// FlagOrderHint tells why a flag after the positional arguments did not
+// apply: the flags of a command are only parsed before its first positional
+// argument.
+const FlagOrderHint = "flags have to come before the positional arguments"
+
+// LooksLikeFlag returns whether a positional argument looks like a flag which
+// got passed after the positional arguments.
+func LooksLikeFlag(arg string) bool {
+	return len(arg) > 1 && strings.HasPrefix(arg, "-")
 }
 
 // RegistryReference returns the registry reference of the argument without

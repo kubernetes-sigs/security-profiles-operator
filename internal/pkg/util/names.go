@@ -38,23 +38,10 @@ func NamespacedName(name, namespace string) types.NamespacedName {
 	}
 }
 
-// hashedName returns hashPrefix, a dash and as much of the hex encoded SHA-256
-// hash of name as fits into maxLen characters. It is not very user friendly,
-// but it keeps names apart which a truncation would merge.
-func hashedName(maxLen int, hashPrefix, name string) (string, error) {
-	if maxLen-len(hashPrefix)-1 < 1 { // -1 for the dash separator
-		return "", fmt.Errorf(
-			"shortening string: prefix %q leaves no room for a hash within %d characters",
-			hashPrefix, maxLen,
-		)
-	}
-
-	return withHash(maxLen, hashPrefix, name), nil
-}
-
-// withHash returns the prefix and as much of the SHA256 hash of name as fits
-// into maxLen. The prefix has to leave room for at least one character of the
-// hash.
+// withHash returns the prefix, a dash and as much of the hex encoded SHA256
+// hash of name as fits into maxLen. It is not very user friendly, but it keeps
+// names apart which a truncation would merge. The prefix has to leave room for
+// at least one character of the hash.
 func withHash(maxLen int, hashPrefix, name string) string {
 	sum := sha256.Sum256([]byte(name))
 	hashStr := hex.EncodeToString(sum[:])
@@ -197,15 +184,7 @@ func NodeNameLabelValue(nodeName string) string {
 		return nodeName
 	}
 
-	hashed, err := hashedName(
-		content.LabelValueMaxLength, nodeName[:nodeLabelHashPrefixLen], nodeName,
-	)
-	if err != nil {
-		// Cannot happen: the prefix leaves room for the hash.
-		return nodeName[:content.LabelValueMaxLength]
-	}
-
-	return hashed
+	return withHash(content.LabelValueMaxLength, nodeName[:nodeLabelHashPrefixLen], nodeName)
 }
 
 // KindNameDNSLengthName returns the label value which identifies the profile

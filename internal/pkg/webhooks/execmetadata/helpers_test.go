@@ -17,38 +17,42 @@ limitations under the License.
 package execmetadata
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
+	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/config"
 )
 
-func TestRemoveExistingEnv(t *testing.T) {
+func TestEnvPatches(t *testing.T) {
 	t.Parallel()
+
+	uid := corev1.EnvVar{Name: config.ExecRequestUIDEnvKey, Value: "uid"}
 
 	for _, tc := range []struct {
 		name string
 		env  []corev1.EnvVar
 		want []corev1.EnvVar
 	}{
-		{name: "nil"},
+		{name: "nil", want: []corev1.EnvVar{uid}},
 		{
 			name: "missing",
 			env:  []corev1.EnvVar{{Name: "A"}},
-			want: []corev1.EnvVar{{Name: "A"}},
+			want: []corev1.EnvVar{{Name: "A"}, uid},
 		},
 		{
 			name: "only",
 			env:  []corev1.EnvVar{{Name: config.ExecRequestUIDEnvKey, Value: "x"}},
-			want: []corev1.EnvVar{},
+			want: []corev1.EnvVar{uid},
 		},
 		{
 			name: "first of several",
 			env:  []corev1.EnvVar{{Name: config.ExecRequestUIDEnvKey}, {Name: "A"}, {Name: "B"}},
-			want: []corev1.EnvVar{{Name: "A"}, {Name: "B"}},
+			want: []corev1.EnvVar{{Name: "A"}, {Name: "B"}, uid},
 		},
 		{
 			// A duplicate must not survive to shadow the appended variable.
@@ -59,25 +63,33 @@ func TestRemoveExistingEnv(t *testing.T) {
 				{Name: config.ExecRequestUIDEnvKey, Value: "b"},
 				{Name: config.ExecRequestUIDEnvKey, Value: "c"},
 			},
-			want: []corev1.EnvVar{{Name: "A"}},
+			want: []corev1.EnvVar{{Name: "A"}, uid},
 		},
 		{
 			name: "last of several",
 			env:  []corev1.EnvVar{{Name: "A"}, {Name: config.ExecRequestUIDEnvKey}},
-			want: []corev1.EnvVar{{Name: "A"}},
+			want: []corev1.EnvVar{{Name: "A"}, uid},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := removeExistingEnv(tc.env, config.ExecRequestUIDEnvKey)
-			if tc.want == nil {
-				require.Empty(t, got)
+			container := corev1.Container{Name: "c", Env: tc.env}
+			raw, err := json.Marshal(container)
+			require.NoError(t, err)
 
-				return
-			}
+			patchRaw, err := json.Marshal(envPatches("/env", tc.env, "uid"))
+			require.NoError(t, err)
 
-			require.Equal(t, tc.want, got)
+			patch, err := jsonpatch.DecodePatch(patchRaw)
+			require.NoError(t, err)
+
+			patched, err := patch.Apply(raw)
+			require.NoError(t, err)
+
+			result := corev1.Container{}
+			require.NoError(t, json.Unmarshal(patched, &result))
+			require.Equal(t, tc.want, result.Env)
 		})
 	}
 }

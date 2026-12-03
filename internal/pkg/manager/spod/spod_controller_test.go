@@ -20,9 +20,11 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
@@ -804,6 +806,32 @@ func Test_spodNeedsUpdateRemovedTrailingContainerFields(t *testing.T) {
 	}
 }
 
+// Every reconcile renders the SPOD, so the ignored custom templates only get
+// logged once per generation.
+func Test_logIgnoredCustomTemplates(t *testing.T) {
+	t.Parallel()
+
+	var logged atomic.Int32
+
+	r := &ReconcileSPOd{log: funcr.New(func(_, _ string) { logged.Add(1) }, funcr.Options{})}
+
+	spod := bindata.DefaultSPOD.DeepCopy()
+	spod.UID = "uid"
+	spod.Generation = 1
+	spod.Spec.Selinux.Enable = new(false)
+	spod.Spec.Selinux.CustomTemplatesConfigMap = "templates"
+
+	for range 3 {
+		require.NoError(t, r.configureSelinux(spod, &v1.PodSpec{}, bindata.CAInjectTypeCertManager))
+	}
+
+	require.Equal(t, int32(1), logged.Load())
+
+	spod.Generation = 2
+	require.NoError(t, r.configureSelinux(spod, &v1.PodSpec{}, bindata.CAInjectTypeCertManager))
+	require.Equal(t, int32(2), logged.Load())
+}
+
 func Test_addSelinuxCustomTemplatesVolumeEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -1123,6 +1151,9 @@ func Test_daemonSetRolledOut(t *testing.T) {
 		"pods not updated yet": {mutate: func(s *appsv1.DaemonSetStatus) { s.UpdatedNumberScheduled = 2 }},
 		"pod unavailable":      {mutate: func(s *appsv1.DaemonSetStatus) { s.NumberAvailable = 2 }},
 		"pod not ready":        {mutate: func(s *appsv1.DaemonSetStatus) { s.NumberReady = 2 }},
+		"no node scheduled": {mutate: func(s *appsv1.DaemonSetStatus) {
+			*s = appsv1.DaemonSetStatus{ObservedGeneration: 2}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

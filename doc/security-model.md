@@ -130,7 +130,7 @@ Host paths of optional features are only mounted when the feature is enabled, an
 unless noted otherwise:
 
 - `/var/log/audit` and the whole `/var/log` directory of the host, for the syslog fallback, for
-  the JSON enricher and for the log enricher with the default `auditd` source. `/var/log` also
+  the JSON enricher and for the log enricher with the default `Auditd` source. `/var/log` also
   holds the logs of all pods of the node, below `/var/log/pods` and `/var/log/containers`, which
   these containers can therefore read.
 - `/sys/kernel/debug` and `/sys/kernel/tracing` for the JSON enricher.

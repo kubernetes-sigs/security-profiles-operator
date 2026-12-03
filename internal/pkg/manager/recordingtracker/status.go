@@ -39,7 +39,6 @@ import (
 
 	"sigs.k8s.io/security-profiles-operator/api/common"
 	profilebase "sigs.k8s.io/security-profiles-operator/api/profilebase/v1"
-	profilebindingapi "sigs.k8s.io/security-profiles-operator/api/profilebinding/v1"
 	profilerecordingapi "sigs.k8s.io/security-profiles-operator/api/profilerecording/v1"
 	seccompprofileapi "sigs.k8s.io/security-profiles-operator/api/seccompprofile/v1"
 	spodapi "sigs.k8s.io/security-profiles-operator/api/spod/v1"
@@ -179,7 +178,10 @@ func (r *recordingStatusReconciler) readyCondition(
 		), nil
 	}
 
-	enabled, field, err := r.recorderEnabled(ctx, recording.Spec.Recorder)
+	// Only the checks which need the SPOD read it, once.
+	spod := r.lazySPOD(ctx)
+
+	enabled, field, err := r.recorderEnabled(spod, recording.Spec.Recorder)
 	if err != nil {
 		return metav1.Condition{}, err
 	}
@@ -193,12 +195,12 @@ func (r *recordingStatusReconciler) readyCondition(
 	}
 
 	if recording.Spec.Kind == profilerecordingapi.ProfileRecordingKindSelinuxProfile {
-		selinux, err := r.selinuxEnabled(ctx)
+		current, err := spod()
 		if err != nil {
 			return metav1.Condition{}, err
 		}
 
-		if !selinux {
+		if !r.selinuxEnabled(current) {
 			return notReady(profilerecordingapi.ReasonSelinuxDisabled,
 				"SELinux is not enabled, so the nodes do not install the SELinux type which "+
 					"the recorded containers get and they fail to start, "+
@@ -208,12 +210,12 @@ func (r *recordingStatusReconciler) readyCondition(
 	}
 
 	if bindata.UsesLogEnricherProfile(recording) {
-		allowed, err := r.enricherProfileAllowed(ctx)
+		current, err := spod()
 		if err != nil {
 			return metav1.Condition{}, err
 		}
 
-		if !allowed {
+		if !enricherProfileAllowed(current) {
 			return notReady(profilerecordingapi.ReasonEnricherProfileNotAllowed, fmt.Sprintf(
 				"spec.security.allowedSyscalls of the SecurityProfilesOperatorDaemon rejects the "+
 					"%s seccomp profile, which allows every syscall to log them, so the operator "+
@@ -254,7 +256,7 @@ func (r *recordingStatusReconciler) readyCondition(
 		)), nil
 	}
 
-	unlabeled, err := r.podsNotCachedByDaemons(ctx, recording)
+	unlabeled, err := r.podsNotCachedByDaemons(ctx, recording, spod)
 	if err != nil {
 		return metav1.Condition{}, err
 	}
@@ -271,17 +273,36 @@ func (r *recordingStatusReconciler) readyCondition(
 	return common.Available(), nil
 }
 
-// podsNotCachedByDaemons returns the sorted names of the tracked pods which
-// the daemons do not see, because the SecurityProfilesOperatorDaemon enables
-// memory optimization and the pods lack the label which the daemons cache the
-// pods by then. The recording webhook still sets the recording annotations on
-// them. Without the operator namespace or the SecurityProfilesOperatorDaemon
-// nothing can be told, and no pod is returned.
-func (r *recordingStatusReconciler) podsNotCachedByDaemons(
-	ctx context.Context, recording *profilerecordingapi.ProfileRecording,
-) ([]string, error) {
-	if r.operatorNamespace == "" || len(recording.Status.ActiveWorkloads) == 0 {
-		return nil, nil
+// lazySPOD returns a function which reads the SecurityProfilesOperatorDaemon
+// with getSPOD on its first call and returns that result on every call.
+func (r *recordingStatusReconciler) lazySPOD(
+	ctx context.Context,
+) func() (*spodapi.SecurityProfilesOperatorDaemon, error) {
+	var (
+		spod *spodapi.SecurityProfilesOperatorDaemon
+		err  error
+		read bool
+	)
+
+	return func() (*spodapi.SecurityProfilesOperatorDaemon, error) {
+		if !read {
+			spod, err = r.getSPOD(ctx)
+			read = true
+		}
+
+		return spod, err
+	}
+}
+
+// getSPOD returns the SecurityProfilesOperatorDaemon named spod, which the
+// daemons follow, the others are not reconciled. Without the operator
+// namespace or the SecurityProfilesOperatorDaemon nothing can be told about
+// it, and nil is returned, which the checks below take as the default.
+func (r *recordingStatusReconciler) getSPOD(
+	ctx context.Context,
+) (*spodapi.SecurityProfilesOperatorDaemon, error) {
+	if r.operatorNamespace == "" {
+		return nil, nil //nolint:nilnil // nil is the unknown SPOD, see above
 	}
 
 	spod := &spodapi.SecurityProfilesOperatorDaemon{}
@@ -289,13 +310,35 @@ func (r *recordingStatusReconciler) podsNotCachedByDaemons(
 		ctx, client.ObjectKey{Name: config.SPOdName, Namespace: r.operatorNamespace}, spod,
 	); err != nil {
 		if errors.IsNotFound(err) {
-			return nil, nil
+			return nil, nil //nolint:nilnil // nil is the unknown SPOD, see above
 		}
 
 		return nil, fmt.Errorf("getting SecurityProfilesOperatorDaemon: %w", err)
 	}
 
-	if !ptr.Deref(spod.Spec.EnableMemoryOptimization, false) {
+	return spod, nil
+}
+
+// podsNotCachedByDaemons returns the sorted names of the tracked pods which
+// the daemons do not see, because the SecurityProfilesOperatorDaemon enables
+// memory optimization and the pods lack the label which the daemons cache the
+// pods by then. The recording webhook still sets the recording annotations on
+// them. Without the SecurityProfilesOperatorDaemon no pod is returned.
+func (r *recordingStatusReconciler) podsNotCachedByDaemons(
+	ctx context.Context,
+	recording *profilerecordingapi.ProfileRecording,
+	getSPOD func() (*spodapi.SecurityProfilesOperatorDaemon, error),
+) ([]string, error) {
+	if len(recording.Status.ActiveWorkloads) == 0 {
+		return nil, nil
+	}
+
+	spod, err := getSPOD()
+	if err != nil {
+		return nil, err
+	}
+
+	if spod == nil || !ptr.Deref(spod.Spec.EnableMemoryOptimization, false) {
 		return nil, nil
 	}
 
@@ -337,12 +380,13 @@ func notReady(reason common.ConditionReason, message string) metav1.Condition {
 }
 
 // recorderEnabled returns whether the recorder is enabled, and the field of
-// the SecurityProfilesOperatorDaemon which enables it. The daemons only follow
-// the SecurityProfilesOperatorDaemon named spod, the others are not
-// reconciled. Without it nothing can be told, and the recorder counts as
-// enabled.
+// the SecurityProfilesOperatorDaemon which enables it. Without the
+// SecurityProfilesOperatorDaemon the recorder counts as enabled. It only
+// reads the SecurityProfilesOperatorDaemon if the environment does not enable
+// the recorder.
 func (r *recordingStatusReconciler) recorderEnabled(
-	ctx context.Context, recorder profilerecordingapi.ProfileRecorder,
+	getSPOD func() (*spodapi.SecurityProfilesOperatorDaemon, error),
+	recorder profilerecordingapi.ProfileRecorder,
 ) (enabled bool, field string, err error) {
 	var enables func(*spodapi.SPODEnricherConfig) *bool
 
@@ -365,22 +409,12 @@ func (r *recordingStatusReconciler) recorderEnabled(
 		return true, "", nil
 	}
 
-	if r.operatorNamespace == "" {
-		return true, "", nil
+	spod, err := getSPOD()
+	if err != nil {
+		return false, "", err
 	}
 
-	spod := &spodapi.SecurityProfilesOperatorDaemon{}
-	if err := r.client.Get(
-		ctx, client.ObjectKey{Name: config.SPOdName, Namespace: r.operatorNamespace}, spod,
-	); err != nil {
-		if errors.IsNotFound(err) {
-			return true, "", nil
-		}
-
-		return false, "", fmt.Errorf("getting SecurityProfilesOperatorDaemon: %w", err)
-	}
-
-	if ptr.Deref(enables(&spod.Spec.Enricher), false) {
+	if spod == nil || ptr.Deref(enables(&spod.Spec.Enricher), false) {
 		return true, "", nil
 	}
 
@@ -389,51 +423,21 @@ func (r *recordingStatusReconciler) recorderEnabled(
 
 // selinuxEnabled returns whether the SecurityProfilesOperatorDaemon enables
 // SELinux, so that the selinuxd container installs the SELinux type of the
-// recorded containers. Without the operator namespace or the
-// SecurityProfilesOperatorDaemon nothing can be told, and it counts as
-// enabled.
-func (r *recordingStatusReconciler) selinuxEnabled(ctx context.Context) (bool, error) {
-	if r.operatorNamespace == "" {
-		return true, nil
-	}
-
-	enabled, err := bindata.ProfileKindEnabled(
-		profilebindingapi.ProfileBindingKindSelinuxProfile,
-		r.isOpenShift,
-		func() (*spodapi.SecurityProfilesOperatorDaemon, error) {
-			spod := &spodapi.SecurityProfilesOperatorDaemon{}
-
-			return spod, r.client.Get(
-				ctx, client.ObjectKey{Name: config.SPOdName, Namespace: r.operatorNamespace}, spod,
-			)
-		},
-	)
-	if err != nil {
-		return false, fmt.Errorf("getting SecurityProfilesOperatorDaemon: %w", err)
-	}
-
-	return enabled, nil
+// recorded containers. Without the SecurityProfilesOperatorDaemon it counts
+// as enabled.
+func (r *recordingStatusReconciler) selinuxEnabled(
+	spod *spodapi.SecurityProfilesOperatorDaemon,
+) bool {
+	return spod == nil || spod.SelinuxEnabled(r.isOpenShift)
 }
 
 // enricherProfileAllowed returns whether the allow lists of the
 // SecurityProfilesOperatorDaemon allow the log enricher profile. The operator
 // deletes it otherwise, and the recording webhook does not set it. Without
-// the operator namespace or the SecurityProfilesOperatorDaemon nothing can be
-// told, and it counts as allowed.
-func (r *recordingStatusReconciler) enricherProfileAllowed(ctx context.Context) (bool, error) {
-	if r.operatorNamespace == "" {
-		return true, nil
-	}
-
-	spod := &spodapi.SecurityProfilesOperatorDaemon{}
-	if err := r.client.Get(
-		ctx, client.ObjectKey{Name: config.SPOdName, Namespace: r.operatorNamespace}, spod,
-	); err != nil {
-		if errors.IsNotFound(err) {
-			return true, nil
-		}
-
-		return false, fmt.Errorf("getting SecurityProfilesOperatorDaemon: %w", err)
+// the SecurityProfilesOperatorDaemon it counts as allowed.
+func enricherProfileAllowed(spod *spodapi.SecurityProfilesOperatorDaemon) bool {
+	if spod == nil {
+		return true
 	}
 
 	security := &spod.Spec.Security
@@ -442,10 +446,10 @@ func (r *recordingStatusReconciler) enricherProfileAllowed(ctx context.Context) 
 	// contain one which cannot be checked, the manager deletes none.
 	if _, err := seccompcheck.CheckedActions(security.AllowedSeccompActions); err != nil &&
 		len(security.AllowedSyscalls) > 0 {
-		return false, nil
+		return false
 	}
 
-	return !seccompcheck.RejectedByAllowLists(bindata.DefaultLogEnricherProfile(), security), nil
+	return !seccompcheck.RejectedByAllowLists(bindata.DefaultLogEnricherProfile(), security)
 }
 
 // namespaceSelected returns whether the recording webhook selects the

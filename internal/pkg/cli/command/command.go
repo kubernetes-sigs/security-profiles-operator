@@ -132,10 +132,21 @@ func getHomeDirectory(uid uint32) (string, error) {
 	//nolint:gosec // a fixed command with a numeric user ID
 	out, err := exec.CommandContext(ctx, "getent", "passwd", uidString).Output()
 	if err != nil {
-		return "", fmt.Errorf("home dir lookup failed: %w", err)
+		return "", fmt.Errorf("home dir lookup failed: %w", hideExitStatus(err))
 	}
 
 	return passwdHomeDirectory(string(out))
+}
+
+// hideExitStatus returns the error of a lookup command without its exit
+// status in the chain, so that a failed lookup before the start of the
+// command spoc runs is not taken for the exit of that command, see ExitCode.
+func hideExitStatus(err error) error {
+	if _, ok := errors.AsType[*exec.ExitError](err); ok {
+		return errors.New(err.Error())
+	}
+
+	return err
 }
 
 // passwdHomeDirectory returns the home directory of a passwd entry, which
@@ -172,6 +183,8 @@ func getGroupIDs(uid uint32) ([]uint32, error) {
 
 		err = parseErr
 	}
+
+	err = hideExitStatus(err)
 
 	usr, lookupErr := user.LookupId(uidString)
 	if lookupErr != nil {

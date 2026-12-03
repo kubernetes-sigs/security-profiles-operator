@@ -112,6 +112,10 @@ func (p *Converter) Run() error {
 
 		out = []byte(outStr)
 	case *seccompprofileapi.SeccompProfile:
+		if p.options.programName != "" {
+			log.Printf("Ignoring --%s, it only applies to AppArmor profiles", FlagProgramName)
+		}
+
 		// Drop the CRD only fields, they are not part of the OCI runtime-spec
 		// seccomp profile and would make the output unusable for container
 		// runtimes.

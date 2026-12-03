@@ -233,8 +233,8 @@ type SPODSpec struct {
 	// classes do not match newlines.
 
 	// hostProcVolumePath is the path for specifying a custom host /proc
-	// volume, which is required for the log-enricher as well as bpf-recorder
-	// to retrieve the container ID for a process ID. This can be helpful for
+	// volume, which the log enricher, the bpf recorder and the JSON enricher
+	// require to retrieve the container ID for a process ID. This can be helpful for
 	// nested environments, for example when using "kind". It must not
 	// contain ".." elements, which host path volumes do not allow.
 	// +optional

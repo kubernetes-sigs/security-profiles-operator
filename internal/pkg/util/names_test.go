@@ -149,7 +149,7 @@ func TestRecordedProfileName(t *testing.T) {
 	require.Equal(t, "rec-ctr-abcde", RecordedProfileName("rec", "ctr", "abcde"))
 }
 
-func TestHashedName(t *testing.T) {
+func TestWithHash(t *testing.T) {
 	t.Parallel()
 
 	const maxLen = 20
@@ -159,33 +159,20 @@ func TestHashedName(t *testing.T) {
 
 		name := strings.Repeat("n", 100)
 
-		got, err := hashedName(maxLen, "prefix", name)
-		require.NoError(t, err)
+		got := withHash(maxLen, "prefix", name)
 		require.Len(t, got, maxLen)
 		require.True(t, strings.HasPrefix(got, "prefix-"))
-
-		again, err := hashedName(maxLen, "prefix", name)
-		require.NoError(t, err)
-		require.Equal(t, got, again, "hashing is deterministic")
-
-		other, err := hashedName(maxLen, "prefix", name+"x")
-		require.NoError(t, err)
-		require.NotEqual(t, got, other, "different names get different hashes")
+		require.Equal(t, got, withHash(maxLen, "prefix", name), "hashing is deterministic")
+		require.NotEqual(
+			t, got, withHash(maxLen, "prefix", name+"x"), "different names get different hashes",
+		)
 	})
 
 	t.Run("a limit beyond the hash length keeps the whole hash", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := hashedName(200, "prefix", strings.Repeat("n", 300))
-		require.NoError(t, err)
+		got := withHash(200, "prefix", strings.Repeat("n", 300))
 		require.Len(t, got, len("prefix-")+sha256.Size*2)
-	})
-
-	t.Run("a prefix without room for the hash fails", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := hashedName(maxLen, strings.Repeat("p", maxLen), strings.Repeat("n", 100))
-		require.ErrorContains(t, err, "shortening string")
 	})
 }
 

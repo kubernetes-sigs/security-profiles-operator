@@ -135,7 +135,12 @@ func TestRegistryCredentials(t *testing.T) {
 			args:          []string{"--username", "user", "--password-stdin"},
 			stdin:         "\n",
 			wantErr:       ErrIncompleteCredentials,
-			wantErrSubstr: "no password",
+			wantErrSubstr: "stdin was empty",
+		},
+		{
+			name:  "empty stdin without username",
+			args:  []string{"--password-stdin"},
+			stdin: "",
 		},
 		{
 			name:          "empty password from stdin ignores deprecated environment",
@@ -143,7 +148,7 @@ func TestRegistryCredentials(t *testing.T) {
 			env:           map[string]string{EnvKeyPasswordDeprecated: "pass"},
 			stdin:         "\n",
 			wantErr:       ErrIncompleteCredentials,
-			wantErrSubstr: "no password",
+			wantErrSubstr: "stdin was empty",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

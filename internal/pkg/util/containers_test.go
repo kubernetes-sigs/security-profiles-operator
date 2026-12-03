@@ -19,6 +19,7 @@ package util
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -94,28 +95,28 @@ func TestGetProcessStartTimeTicks(t *testing.T) {
 		pid         int
 		mockContent string
 		mockErr     error
-		want        string
+		want        uint64
 		wantErr     bool
 	}{
 		{
 			name:        "Standard valid output",
 			pid:         1234,
 			mockContent: fmt.Sprintf("1234 (bash) %s 88888 1234", filler),
-			want:        "88888",
+			want:        88888,
 			wantErr:     false,
 		},
 		{
 			name:        "Edge-case: comm field with spaces",
 			pid:         1234,
 			mockContent: fmt.Sprintf("1234 (my cool daemon) %s 99999 1234", filler),
-			want:        "99999",
+			want:        99999,
 			wantErr:     false,
 		},
 		{
 			name:        "Edge-case: nested and trailing parentheses",
 			pid:         1234,
 			mockContent: fmt.Sprintf("1234 (my (cool) daemon()) %s 11111 1234", filler),
-			want:        "11111",
+			want:        11111,
 			wantErr:     false,
 		},
 		{
@@ -349,4 +350,15 @@ func TestParseProcessStat(t *testing.T) {
 		_, _, err := ParseProcessStat(stat)
 		require.Error(t, err, stat)
 	}
+}
+
+func TestParseProcessStartTime(t *testing.T) {
+	t.Parallel()
+
+	started, err := parseProcessStartTime(1, 250)
+	require.NoError(t, err)
+	require.Equal(t, 250*ProcessStartTimeTick, started)
+
+	_, err = parseProcessStartTime(1, math.MaxUint64)
+	require.ErrorContains(t, err, "out of range")
 }

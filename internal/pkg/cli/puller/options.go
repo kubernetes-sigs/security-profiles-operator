@@ -181,6 +181,35 @@ func (o *Options) checkSigner() error {
 	)
 }
 
+// ignoredSignerFlags returns the flags of the signature verification which
+// are set although the verification is disabled, so that they can be warned
+// about instead of being ignored silently.
+func (o *Options) ignoredSignerFlags() []string {
+	if !o.disableSignatureVerification {
+		return nil
+	}
+
+	var ignored []string
+
+	for flag, set := range map[string]bool{
+		FlagKey:                     o.keyRef != "",
+		FlagCertificateIdentity:     o.certIdentity != "",
+		FlagCertificateOidcIssuer:   o.certOidcIssuer != "",
+		FlagAllowedIdentityRegexp:   !artifact.IsDefaultRegexp(o.allowedIdentityRegexp),
+		FlagAllowedOidcIssuerRegexp: !artifact.IsDefaultRegexp(o.allowedOidcIssuerRegexp),
+		FlagTrustedRoot:             o.trustedRootPath != "",
+		FlagOffline:                 o.offline,
+	} {
+		if set {
+			ignored = append(ignored, "--"+flag)
+		}
+	}
+
+	slices.Sort(ignored)
+
+	return ignored
+}
+
 // deprecatedEnv maps the former names of the environment variables of the
 // signature verification to their current ones.
 var deprecatedEnv = map[string]string{
@@ -251,6 +280,11 @@ func FromContext(ctx *ucli.Context) (*Options, error) {
 
 	if err := options.checkSigner(); err != nil {
 		return nil, err
+	}
+
+	if ignored := options.ignoredSignerFlags(); len(ignored) > 0 {
+		log.Printf("WARNING: the signature verification is disabled, ignoring %s",
+			strings.Join(ignored, ", "))
 	}
 
 	username, password, err := cli.RegistryCredentials(ctx, os.Stdin, os.Getenv)

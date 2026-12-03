@@ -101,7 +101,14 @@ func RegistryCredentials(
 		}
 	}
 
+	stdinEmpty := ctx.Bool(FlagPasswordStdin) && password == ""
+
 	switch {
+	case username != "" && stdinEmpty:
+		return "", "", fmt.Errorf(
+			"%w: got username %q but stdin was empty, pass the password on stdin for --%s",
+			ErrIncompleteCredentials, username, FlagPasswordStdin,
+		)
 	case username != "" && password == "":
 		return "", "", fmt.Errorf(
 			"%w: got username %q but no password, set $%s or use --%s",
@@ -112,6 +119,11 @@ func RegistryCredentials(
 			"%w: got a password but no username, set --%s or $%s",
 			ErrIncompleteCredentials, FlagUsername, EnvKeyUsername,
 		)
+	}
+
+	if stdinEmpty {
+		log.Printf("WARNING: --%s is set but stdin was empty, "+
+			"using the credentials of the docker config or anonymous access", FlagPasswordStdin)
 	}
 
 	return username, password, nil

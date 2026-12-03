@@ -282,7 +282,7 @@ func deletingProfileNodeFinalizers(obj client.Object) []string {
 	var finalizers []string
 
 	for _, finalizer := range obj.GetFinalizers() {
-		if isNodeFinalizer(finalizer) {
+		if util.IsNodeFinalizer(finalizer) {
 			finalizers = append(finalizers, finalizer)
 		}
 	}
