@@ -1845,6 +1845,37 @@ func TestValidateRuntimeSpec(t *testing.T) {
 			},
 		},
 		{
+			// Every 64-bit node loads it, so it passed before the merger
+			// checked for a node of any architecture.
+			name: "argument value above 32 bits on a 64-bit architecture",
+			runtimeSpec: &specs.LinuxSeccomp{
+				DefaultAction: specs.ActErrno,
+				Architectures: []specs.Arch{specs.ArchX86_64},
+				Syscalls: []specs.LinuxSyscall{{
+					Names:  []string{"personality"},
+					Action: specs.ActAllow,
+					Args: []specs.LinuxSeccompArg{
+						{Index: 0, Value: 0x100000000, Op: specs.OpEqualTo},
+					},
+				}},
+			},
+		},
+		{
+			name: "argument value above 32 bits on a 32-bit architecture",
+			runtimeSpec: &specs.LinuxSeccomp{
+				DefaultAction: specs.ActErrno,
+				Architectures: []specs.Arch{specs.ArchX86_64, specs.ArchX86},
+				Syscalls: []specs.LinuxSyscall{{
+					Names:  []string{"personality"},
+					Action: specs.ActAllow,
+					Args: []specs.LinuxSeccompArg{
+						{Index: 0, Value: 0x100000000, Op: specs.OpEqualTo},
+					},
+				}},
+			},
+			wantErr: seccomp.ErrValueTooWide,
+		},
+		{
 			name: "architectures of both byte orders",
 			runtimeSpec: &specs.LinuxSeccomp{
 				DefaultAction: specs.ActErrno,
@@ -1898,6 +1929,9 @@ func TestValidateRuntimeSpec(t *testing.T) {
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, ErrRuntimeRestrictions)
 				require.ErrorIs(t, err, tc.wantErr)
+				// An architecture the merger does not know fails the
+				// profile rather than the options of the check.
+				require.NotErrorIs(t, err, seccomp.ErrInvalidOptions)
 				require.Contains(t, err.Error(), "profile.json")
 			} else {
 				require.NoError(t, err)

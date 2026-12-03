@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"sigs.k8s.io/security-profiles-merger/seccomp"
@@ -66,13 +67,11 @@ func (a *Artifact) runtimeSpecSeccompProfile(
 // validateRuntimeSpec runs the validation container runtimes apply to a
 // KEP-6061 artifact and fails on content they reject, unless skip is set, in
 // which case the findings are only logged. The size limit is runtime
-// configuration rather than part of the format and only warns. The artifact
-// is platform independent, so it is validated for a node of any architecture
-// rather than the one pushing it.
+// configuration rather than part of the format and only warns.
 func (a *Artifact) validateRuntimeSpec(
 	runtimeSpec *specs.LinuxSeccomp, content []byte, path string, skip bool,
 ) error {
-	if err := seccomp.ForAnyArch().ValidateArtifact(runtimeSpec); err != nil {
+	if err := validateArtifactForNodes(runtimeSpec); err != nil {
 		if !skip {
 			return fmt.Errorf(
 				"profile %s: %w", path, errors.Join(ErrRuntimeRestrictions, err),
@@ -94,6 +93,41 @@ func (a *Artifact) validateRuntimeSpec(
 			"size", len(content),
 			"limit", MaxRuntimeProfileSize,
 		)
+	}
+
+	return nil
+}
+
+// validateArtifactForNodes runs ValidateArtifact for a node of each
+// architecture the profile lists, so the result does not depend on the machine
+// pushing it: an s390x profile pushed from an amd64 machine passes. A runtime
+// also adds the native architecture of its node, so a node of an architecture
+// the profile does not list is not covered, for example the lost rules of an
+// x86_64 profile loaded on arm64. A profile listing no architecture is
+// validated for the machine pushing it. Validating it for a node of any
+// architecture would refuse argument values above 32 bits, which every 64-bit
+// node loads. An architecture the merger does not know is reported by
+// validating for the machine pushing the profile.
+//
+// ValidateArtifact also refuses a profile which libseccomp before 2.6.2 loads
+// with the rules of an architecture lost (ErrLostRules). The merger before
+// v0.8.0 did not check that, but such a profile does not load as written on
+// the nodes linking those releases, so refusing it breaks nothing that worked,
+// and --disable-artifact-validation still pushes it.
+func validateArtifactForNodes(profile *specs.LinuxSeccomp) error {
+	if len(profile.Architectures) == 0 {
+		return seccomp.ForHost().ValidateArtifact(profile)
+	}
+
+	for _, arch := range slices.Compact(slices.Sorted(slices.Values(profile.Architectures))) {
+		err := seccomp.ForArch(arch).ValidateArtifact(profile)
+		if errors.Is(err, seccomp.ErrInvalidOptions) {
+			err = seccomp.ForHost().ValidateArtifact(profile)
+		}
+
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
