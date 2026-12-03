@@ -64,41 +64,6 @@ import (
 
 var errTest = errors.New("test")
 
-func TestWatchNamespaces(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name       string
-		namespaces string
-		operatorNS string
-		want       []string
-	}{
-		{name: "all namespaces", operatorNS: "spo"},
-		{name: "single namespace", namespaces: "ns", operatorNS: "spo", want: []string{"ns", "spo"}},
-		{name: "operator namespace only", namespaces: "spo", operatorNS: "spo", want: []string{"spo"}},
-		{
-			name:       "multiple namespaces",
-			namespaces: "a, b,a,,spo",
-			operatorNS: "spo",
-			want:       []string{"a", "b", "spo"},
-		},
-		{
-			// A substring match used to skip adding the operator namespace.
-			name:       "namespace containing the operator namespace",
-			namespaces: "team-spo",
-			operatorNS: "spo",
-			want:       []string{"team-spo", "spo"},
-		},
-		{name: "unknown operator namespace", namespaces: "a", want: []string{"a"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			require.Equal(t, tc.want, watchNamespaces(tc.namespaces, tc.operatorNS))
-		})
-	}
-}
-
 func TestSetControllerOptionsForNamespaces(t *testing.T) {
 	t.Setenv(config.RestrictNamespaceEnvKey, "team-spo")
 

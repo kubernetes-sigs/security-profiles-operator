@@ -859,6 +859,13 @@ The status of a `ProfileRecording` carries two conditions:
     `log-enricher-trace` profile does not exist, has no status yet or is being
     deleted, for example right after enabling the log enricher, until the
     nodes installed it.
+  - `PodsNotLabeledForRecording` if the SPOD enables
+    [memory optimization](configuration.md#enable-memory-optimization-in-the-daemon)
+    and pods which the recording tracks lack the
+    `spo.x-k8s.io/enable-recording: "true"` label, so that the daemons do not
+    record them.
+  - `RecordingDeleting` if the recording is being deleted, so that it does
+    not record new pods anymore.
   - `Unavailable` if `kind` and `recorder` cannot be combined. The API
     rejects such recordings, so only recordings created before it validated
     the combination can have this reason.

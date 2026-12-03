@@ -29,7 +29,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -828,13 +827,11 @@ func setKubeAPIRateLimit(cfg *rest.Config, qps float64, burst int) {
 // namespaces and the operator namespace, if the watched namespaces are
 // restricted.
 func setControllerOptionsForNamespaces(opts *ctrl.Options, operatorNS string) {
-	namespace := config.WatchNamespaces()
-
 	// Supports multiple namespaces set in WATCH_NAMESPACE (e.g ns1,ns2).
 	// This is not intended to be used for excluding namespaces, which is better
 	// done via a predicate. A high number of namespaces may cause performance
 	// issues.
-	namespaces := watchNamespaces(namespace, operatorNS)
+	namespaces := config.WatchedNamespaces(operatorNS)
 	if len(namespaces) == 0 {
 		setupLog.Info("watching all namespaces")
 
@@ -847,32 +844,6 @@ func setControllerOptionsForNamespaces(opts *ctrl.Options, operatorNS string) {
 	}
 
 	setupLog.Info("watching namespaces", "namespaces", namespaces)
-}
-
-// watchNamespaces returns the namespaces of the comma separated list, always
-// including the operator namespace, because the operator has to read its own
-// configuration. An empty list means that all namespaces are watched.
-func watchNamespaces(namespaces, operatorNamespace string) []string {
-	if namespaces == "" {
-		return nil
-	}
-
-	var res []string
-
-	for ns := range strings.SplitSeq(namespaces, ",") {
-		ns = strings.TrimSpace(ns)
-		if ns == "" || slices.Contains(res, ns) {
-			continue
-		}
-
-		res = append(res, ns)
-	}
-
-	if operatorNamespace != "" && !slices.Contains(res, operatorNamespace) {
-		res = append(res, operatorNamespace)
-	}
-
-	return res
 }
 
 // servedAPIs are the optional APIs which the cluster serves.

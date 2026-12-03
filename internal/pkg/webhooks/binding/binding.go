@@ -521,9 +521,9 @@ func (p *podBinder) updatePod(
 
 	state := newBindState(podName, ctrs)
 
-	// uninstalled are the bindings to partial profiles or to profiles which
-	// get removed from the nodes, which reject the pod if they bind one of
-	// its containers.
+	// uninstalled are the bindings to profiles without status, to partial
+	// profiles or to profiles which get removed from the nodes, which reject
+	// the pod if they get applied to it.
 	var uninstalled []uninstalledBinding
 
 	for _, pb := range sortBindings(profilebindings) {
@@ -531,20 +531,24 @@ func (p *podBinder) updatePod(
 			continue
 		}
 
-		bindProfile, skip, err := p.getProfile(ctx, lookup, pb)
-		if errors.Is(err, errProfWithoutStatus) {
-			return pod, state.warnings, new(admission.Denied(fmt.Sprintf(
-				"profile binding %s binds %s %s, which is not installed yet: "+
-					"retry once the profile has a status, the SecurityProfileNodeStatus "+
-					"objects of the profile show its state per node",
-				pb.Name, pb.Spec.ProfileRef.Kind, pb.Spec.ProfileRef.Name,
-			)))
+		// A binding which loses against older ones does not need its
+		// profile, whose lookup could spend the time the bindings after it
+		// need to wait for their profiles. It only gets reported.
+		if losesConflict(state, pb) {
+			p.applyBinding(state, pb, nil)
+
+			continue
 		}
 
-		if errors.Is(err, errProfPartial) || errors.Is(err, errProfDeleted) {
+		bindProfile, skip, err := p.getProfile(ctx, lookup, pb)
+
+		switch {
+		case errors.Is(err, errProfWithoutStatus),
+			errors.Is(err, errProfPartial),
+			errors.Is(err, errProfDeleted):
 			uninstalled = append(uninstalled, uninstalledBinding{binding: pb, err: err})
-		} else if err != nil {
-			return pod, state.warnings, new(admission.Errored(http.StatusInternalServerError, err))
+		case err != nil:
+			return pod, state.warnings, lookupFailed(state, uninstalled, err)
 		}
 
 		if skip {
@@ -568,28 +572,15 @@ func (p *podBinder) updatePod(
 	for kind, bindProfile := range state.wildcardProfiles {
 		state.applied.Insert(state.wildcardBindings[kind].Name)
 
-		if applyWildcard(pod, bindProfile, state.boundBy[kind]) {
+		// The profile of a binding without status is unknown, the pod gets
+		// rejected below.
+		if bindProfile != nil && applyWildcard(pod, bindProfile, state.boundBy[kind]) {
 			state.podChanged = true
 		}
 	}
 
-	// A binding to a profile which the nodes do not install which matches no
-	// container, or loses against an older binding, does not change the pod.
-	for _, u := range uninstalled {
-		pb := u.binding
-		if !state.applied.Has(pb.Name) {
-			continue
-		}
-
-		hint := "recreate the profile or delete the binding"
-		if errors.Is(u.err, errProfPartial) {
-			hint = "merge the partial profiles of its recording first"
-		}
-
-		return pod, state.warnings, new(admission.Denied(fmt.Sprintf(
-			"profile binding %s binds %s %s: %v: %s",
-			pb.Name, pb.Spec.ProfileRef.Kind, pb.Spec.ProfileRef.Name, u.err, hint,
-		)))
+	if denied := deniedUninstalled(state, uninstalled); denied != nil {
+		return pod, state.warnings, denied
 	}
 
 	p.warnRecordedElsewhere(state, req.Namespace)
@@ -621,6 +612,83 @@ func (p *podBinder) updatePod(
 	}
 
 	return pod, state.warnings, nil
+}
+
+// lookupFailed returns the response to a failed lookup of a profile. A
+// binding to a profile which the nodes do not install which got applied
+// already rejects the pod anyway, with a denial which tells why, unlike the
+// error.
+func lookupFailed(
+	state *bindState,
+	uninstalled []uninstalledBinding,
+	err error,
+) *admission.Response {
+	if denied := deniedUninstalled(state, uninstalled); denied != nil {
+		return denied
+	}
+
+	return new(admission.Errored(http.StatusInternalServerError, err))
+}
+
+// deniedUninstalled returns the denial of the first binding to a profile
+// which the nodes do not install which got applied so far, or nil if none
+// did. A wildcard binding counts as applied once it won against the other
+// wildcard bindings of its kind. losesConflict keeps the bindings which lose
+// against an older one out of the lookup already, the check here is a safety
+// net so that a binding which does not change the pod never rejects it.
+func deniedUninstalled(state *bindState, uninstalled []uninstalledBinding) *admission.Response {
+	for _, u := range uninstalled {
+		pb := u.binding
+		if !state.applied.Has(pb.Name) && state.wildcardBindings[pb.Spec.ProfileRef.Kind] != pb {
+			continue
+		}
+
+		if errors.Is(u.err, errProfWithoutStatus) {
+			// Admitting the pod before a daemon installed the profile would
+			// run it without the enforced profile.
+			return new(admission.Denied(fmt.Sprintf(
+				"profile binding %s binds %s %s, which is not installed yet: "+
+					"retry once the profile has a status, the SecurityProfileNodeStatus "+
+					"objects of the profile show its state per node",
+				pb.Name, pb.Spec.ProfileRef.Kind, pb.Spec.ProfileRef.Name,
+			)))
+		}
+
+		hint := "recreate the profile or delete the binding"
+		if errors.Is(u.err, errProfPartial) {
+			hint = "merge the partial profiles of its recording first"
+		}
+
+		return new(admission.Denied(fmt.Sprintf(
+			"profile binding %s binds %s %s: %v: %s",
+			pb.Name, pb.Spec.ProfileRef.Kind, pb.Spec.ProfileRef.Name, u.err, hint,
+		)))
+	}
+
+	return nil
+}
+
+// losesConflict returns true for a binding which an older binding of the
+// same kind wins against for every container it matches, see applyBinding.
+// The bindings are passed in the order of sortBindings, so the older ones
+// are applied already. An image binding takes precedence over a wildcard
+// binding, whatever their age.
+func losesConflict(state *bindState, pb *profilebindingapi.ProfileBinding) bool {
+	profileKind := pb.Spec.ProfileRef.Kind
+
+	if pb.Spec.Image == profilebindingapi.SelectAllContainersImage {
+		_, ok := state.wildcardBindings[profileKind]
+
+		return ok
+	}
+
+	ctrs := state.images[util.NormalizeImage(pb.Spec.Image)]
+
+	return len(ctrs) > 0 && !slices.ContainsFunc(ctrs, func(c *corev1.Container) bool {
+		_, bound := state.boundBy[profileKind][c]
+
+		return !bound
+	})
 }
 
 // skipBinding returns true for a binding which does not apply to the pod, so
@@ -733,7 +801,9 @@ func (p *podBinder) applyBinding(
 		state.boundBy[profileKind][c] = pb
 		state.applied.Insert(pb.Name)
 
-		if p.addSecurityContext(c, bindProfile) {
+		// The profile of a binding without status is unknown, the pod gets
+		// rejected.
+		if bindProfile != nil && p.addSecurityContext(c, bindProfile) {
 			state.podChanged = true
 		}
 	}

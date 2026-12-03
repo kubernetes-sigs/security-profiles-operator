@@ -398,16 +398,18 @@ while the webhook is unavailable, pods get admitted without their bound profiles
 being recorded. An `objectSelector` of the binding webhook exempts the pods it does not select
 from the bindings. The operator reports both for the binding webhook with a warning event on
 the SPOD. A custom `namespaceSelector` of the binding webhook keeps excluding the operator
-namespace.
+namespace. With `RESTRICT_TO_NAMESPACE` or `WATCH_NAMESPACE`, the operator limits the
+`binding.spo.io`, `binding-image.spo.io` and `recording.spo.io` webhooks to the watched
+namespaces, also with a custom `namespaceSelector`.
 
 The exec metadata webhooks use the `Ignore` failure policy. By default, `execmetadata.spo.io`
 excludes the `kube-system`, `kube-public`, `kube-node-lease` and operator namespaces. Other
 system namespaces, like the `openshift-*` ones, can be excluded through `spec.webhook.options`
 of the SPOD. A custom `namespaceSelector` replaces the default one, so it has to exclude these
 namespaces itself. `nodedebuggingpod.spo.io` applies to the pods of all namespaces which carry
-the `app.kubernetes.io/managed-by: kubectl-debug` label of `kubectl debug node`. The OpenShift
-manifests default it to the `debug.openshift.io/managed-by: oc-debug` label of `oc debug node`
-instead.
+the `app.kubernetes.io/managed-by: kubectl-debug` label of `kubectl debug node`. On OpenShift
+it applies to the pods with the `debug.openshift.io/managed-by: oc-debug` label of
+`oc debug node` instead.
 
 The validating webhook and the daemons check the CIL policy of raw SELinux profiles, which
 the daemons place into a block named after the profile. The parentheses have to be balanced

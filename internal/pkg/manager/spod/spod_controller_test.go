@@ -903,7 +903,7 @@ func Test_webhookTolerationsFallback(t *testing.T) {
 	}
 	baseTolerations := webhookDeploymentTolerations(t, bindata.GetWebhook(
 		logr.Discard(), testNamespace, nil, "image", v1.PullAlways,
-		bindata.CAInjectTypeCertManager, nil, nil, false,
+		bindata.CAInjectTypeCertManager, nil, nil, false, nil,
 	))
 
 	for _, tc := range []struct {
@@ -1212,4 +1212,49 @@ func Test_baseSPOdLivenessProbe(t *testing.T) {
 	}
 
 	require.GreaterOrEqual(t, ctr.LivenessProbe.FailureThreshold, int32(3))
+}
+
+// The operator, the manager and the daemons restrict the recording webhook to
+// the watched namespaces alike: the deployed webhook, the admission policy
+// selector, and the selectors which the trackers use without a deployed
+// webhook configuration. It sets the environment, so it cannot run in
+// parallel.
+func TestRecordingWebhookRestrictedToWatchedNamespaces(t *testing.T) {
+	t.Setenv(config.RestrictNamespaceEnvKey, "team-a")
+
+	restriction := metav1.LabelSelectorRequirement{
+		Key:      v1.LabelMetadataName,
+		Operator: metav1.LabelSelectorOpIn,
+		Values:   []string{"team-a", testNamespace},
+	}
+
+	spod := testSPOD()
+	recordingLabel := map[string]string{bindata.EnableRecordingLabel: ""}
+	namespace := func(name string) *v1.Namespace {
+		labels := map[string]string{v1.LabelMetadataName: name, bindata.EnableRecordingLabel: ""}
+
+		return &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	}
+
+	c := fake.NewClientBuilder().WithScheme(reconcileTestScheme(t)).
+		WithObjects(spod, namespace("team-a"), namespace("other")).Build()
+	r := &ReconcileSPOd{log: logr.Discard(), namespace: testNamespace, client: c}
+
+	webhook := r.getConfiguredWebook(spod, "image", v1.PullAlways, bindata.CAInjectTypeCertManager)
+	deployed := webhook.RecordingNamespaceSelector()
+	require.Contains(t, deployed.MatchExpressions, restriction)
+
+	policy, err := r.recordingNamespaceSelector(t.Context(), spod, webhook)
+	require.NoError(t, err)
+	require.Equal(t, deployed, policy)
+
+	// Without a webhook configuration, the trackers use the selectors which
+	// the operator deploys for the SPOD.
+	pod := &v1.Pod{ObjectMeta: metav1.ObjectMeta{Labels: recordingLabel}}
+
+	for ns, want := range map[string]bool{"team-a": true, "other": false} {
+		selects, err := bindata.RecordingWebhookPodSelector(t.Context(), c, testNamespace, ns)
+		require.NoError(t, err)
+		require.Equal(t, want, selects(pod), ns)
+	}
 }

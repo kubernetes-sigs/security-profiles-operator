@@ -491,6 +491,10 @@ metadata:
     spo.x-k8s.io/enable-recording: "true"
 ```
 
+The recording webhook still annotates the pods without the label. The `Ready`
+condition of a `ProfileRecording` which tracks such pods has the reason
+`PodsNotLabeledForRecording` and names them.
+
 ## Use a custom `/proc` location for nested environments like `kind`
 
 The log enricher, the BPF recorder and the JSON enricher map processes to
@@ -554,6 +558,13 @@ the pods they select, are only watched in these namespaces. The
 comma separated list, the operator namespace is always included. Without it,
 the operator uses `WATCH_NAMESPACE`, which OLM sets.
 
+The operator restricts the namespace selectors of the `binding.spo.io`,
+`binding-image.spo.io` and `recording.spo.io` webhooks to these namespaces as
+well, on top of the `webhook.options` of the SPOD, so that pods in other
+namespaces get neither bound profiles nor recording profiles. A
+[static webhook configuration](#configure-the-webhooks) is left alone, restrict
+its namespace selectors yourself.
+
 ### Restrict the operator with the release manifests
 
 The `namespace-operator.yaml` manifest sets `RESTRICT_TO_NAMESPACE` to the
@@ -598,11 +609,12 @@ With the `OwnNamespace` install mode, which only targets that namespace,
 
 The operator and its daemons only watch the target namespaces of the install
 mode, like with [restricted namespaces](#restrict-the-operator-to-namespaces).
-The profiles are cluster scoped and not affected. The webhooks are not
-restricted to the target namespaces, so only these should carry the
-`spo.x-k8s.io/enable-binding` and `spo.x-k8s.io/enable-recording` labels: a
-`ProfileBinding` or `ProfileRecording` in another namespace still changes the
-pods there, but the operator and the daemons ignore it and its pods.
+The profiles are cluster scoped and not affected. The binding and recording
+webhooks follow the target namespaces as well, so a `ProfileBinding` or
+`ProfileRecording` in another namespace does not change the pods there, even
+if the namespace carries the `spo.x-k8s.io/enable-binding` or
+`spo.x-k8s.io/enable-recording` label. A static webhook configuration is left
+alone, so restrict its namespace selectors yourself.
 
 The bundle binds the `spo-metrics-client` cluster role to the
 `spo-metrics-client` service account of the `security-profiles-operator`
@@ -652,20 +664,10 @@ selector says, the operator keeps its own namespace excluded from
 `recording.spo.io`.
 
 `webhook.options` is a list, so a `--type=merge` patch replaces all of its
-entries. The OpenShift manifests of this repository, `deploy/openshift-dev.yaml`
-and `deploy/openshift-downstream.yaml`, default it to an entry which selects
-the `debug.openshift.io/managed-by: oc-debug` label of `oc debug node` for
-`nodedebuggingpod.spo.io`, instead of the
-`app.kubernetes.io/managed-by: kubectl-debug` label of `kubectl debug node`.
-Keep that entry when patching the options of an installation from these
-manifests, an installation through OLM does not set it:
-
-```yaml
-      - name: nodedebuggingpod.spo.io
-        objectSelector:
-          matchLabels:
-            debug.openshift.io/managed-by: oc-debug
-```
+entries. On OpenShift, `nodedebuggingpod.spo.io` selects the pods with the
+`debug.openshift.io/managed-by: oc-debug` label of `oc debug node` by default,
+instead of the `app.kubernetes.io/managed-by: kubectl-debug` label of
+`kubectl debug node`, unless an entry for it sets another `objectSelector`.
 
 For example, to set the `binding.spo.io` webhook's configuration to ignore
 errors as well as restrict it to the namespaces labeled with

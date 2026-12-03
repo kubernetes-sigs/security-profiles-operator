@@ -26,6 +26,7 @@ import (
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -628,6 +629,83 @@ func TestRecordingStatusReportsNamespaceNotEnabled(t *testing.T) {
 	}
 }
 
+// The recording webhook skips a recording which is being deleted for new
+// pods, whatever else the recording says.
+func TestRecordingStatusReportsDeletion(t *testing.T) {
+	t.Parallel()
+
+	recording := statusRecording(profilerecordingapi.ProfileRecorderBpf)
+	recording.Spec.Containers = []string{}
+	recording.DeletionTimestamp = new(metav1.Now())
+	recording.Finalizers = []string{"spo.x-k8s.io/profilerecording-lock"}
+
+	ready, _ := reconcileStatus(t, recorderEnv{}, recording, spod("spod", false, false))
+	require.Equal(t, string(profilerecordingapi.ReasonRecordingDeleting), ready.Reason)
+	require.Equal(t, metav1.ConditionFalse, ready.Status)
+}
+
+func TestRecordingStatusReportsPodsNotLabeledForRecording(t *testing.T) {
+	t.Parallel()
+
+	memoryOptimized := spod("spod", false, true)
+	memoryOptimized.Spec.EnableMemoryOptimization = new(true)
+
+	labeled := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "labeled", Namespace: "default",
+		Labels: map[string]string{bindata.EnableRecordingLabel: "true"},
+	}}
+	unlabeled := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "unlabeled", Namespace: "default"}}
+	falseLabel := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "false-label", Namespace: "default",
+		Labels: map[string]string{bindata.EnableRecordingLabel: "false"},
+	}}
+
+	for name, tc := range map[string]struct {
+		pods        []string
+		objs        []client.Object
+		wantReason  common.ConditionReason
+		wantMessage string
+	}{
+		"labeled pod": {
+			pods:       []string{"labeled"},
+			objs:       []client.Object{memoryOptimized, labeled},
+			wantReason: common.ReasonAvailable,
+		},
+		"unlabeled pods": {
+			pods:       []string{"unlabeled", "labeled", "false-label", "gone"},
+			objs:       []client.Object{memoryOptimized, labeled, unlabeled, falseLabel},
+			wantReason: profilerecordingapi.ReasonPodsNotLabeledForRecording,
+			wantMessage: "spec.enableMemoryOptimization of the SecurityProfilesOperatorDaemon makes " +
+				"the daemons only record the pods with the label spo.x-k8s.io/enable-recording=true, " +
+				"which these pods lack, so they do not get recorded: false-label, unlabeled",
+		},
+		"memory optimization disabled": {
+			pods:       []string{"unlabeled"},
+			objs:       []client.Object{spod("spod", false, true), unlabeled},
+			wantReason: common.ReasonAvailable,
+		},
+		"no spod": {
+			pods:       []string{"unlabeled"},
+			objs:       []client.Object{unlabeled},
+			wantReason: common.ReasonAvailable,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			recording := statusRecording(profilerecordingapi.ProfileRecorderBpf)
+			recording.Status.ActiveWorkloads = tc.pods
+
+			ready, _ := reconcileStatus(t, recorderEnv{}, recording, tc.objs...)
+			require.Equal(t, string(tc.wantReason), ready.Reason)
+
+			if tc.wantMessage != "" {
+				require.Equal(t, tc.wantMessage, ready.Message)
+			}
+		})
+	}
+}
+
 // seccompProfile returns a cluster scoped seccomp profile with the labels.
 func seccompProfile(name string, labels map[string]string) *seccompprofileapi.SeccompProfile {
 	return &seccompprofileapi.SeccompProfile{
@@ -768,6 +846,44 @@ func TestShortList(t *testing.T) {
 		"a, b, c, d, e and 2 more",
 		shortList([]string{"a", "b", "c", "d", "e", "f", "g"}),
 	)
+}
+
+// The PodsNotLabeledForRecording reason depends on the enable recording label
+// of the tracked pods, so its changes reconcile the recordings of the pod.
+func TestEnableRecordingLabelChanged(t *testing.T) {
+	t.Parallel()
+
+	pred := enableRecordingLabelChanged()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "pod", Namespace: "default", Labels: map[string]string{"app": "a"},
+	}}
+
+	labeled := pod.DeepCopy()
+	labeled.Labels[bindata.EnableRecordingLabel] = "true"
+	require.True(t, pred.Update(event.UpdateEvent{ObjectOld: pod, ObjectNew: labeled}))
+	require.True(t, pred.Update(event.UpdateEvent{ObjectOld: labeled, ObjectNew: pod}))
+
+	falseLabel := pod.DeepCopy()
+	falseLabel.Labels[bindata.EnableRecordingLabel] = "false"
+	require.True(t, pred.Update(event.UpdateEvent{ObjectOld: labeled, ObjectNew: falseLabel}))
+
+	otherLabel := labeled.DeepCopy()
+	otherLabel.Labels["app"] = "b"
+	require.False(t, pred.Update(event.UpdateEvent{ObjectOld: labeled, ObjectNew: otherLabel}))
+
+	require.False(t, pred.Create(event.CreateEvent{Object: pod}))
+	require.False(t, pred.Delete(event.DeleteEvent{Object: pod}))
+
+	annotated := pod.DeepCopy()
+	annotated.Annotations = map[string]string{
+		config.SeccompProfileRecordBpfAnnotationKey + "nginx": "recording_nginx_12345_1",
+		config.SeccompProfileRecordBpfAnnotationKey + "redis": "recording_redis_12345_1",
+		"other": "annotation",
+	}
+	require.Equal(t, []reconcile.Request{{
+		NamespacedName: types.NamespacedName{Name: "recording", Namespace: "default"},
+	}}, recordingsOfPod(t.Context(), annotated))
+	require.Empty(t, recordingsOfPod(t.Context(), pod))
 }
 
 func TestRecordingStatusPredicate(t *testing.T) {

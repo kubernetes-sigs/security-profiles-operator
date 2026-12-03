@@ -150,6 +150,15 @@ func (r *recordingStatusReconciler) Reconcile(
 func (r *recordingStatusReconciler) readyCondition(
 	ctx context.Context, recording *profilerecordingapi.ProfileRecording,
 ) (metav1.Condition, error) {
+	// The recording webhook skips a recording which is being deleted for
+	// every new pod. The deletion bumps the generation, so it gets
+	// reconciled.
+	if !recording.GetDeletionTimestamp().IsZero() {
+		return notReady(profilerecordingapi.ReasonRecordingDeleting,
+			"the recording is being deleted, so it does not record new pods anymore",
+		), nil
+	}
+
 	if err := recording.ValidateRecorderKindCombination(); err != nil {
 		return common.Unavailable(err.Error()), nil
 	}
@@ -245,7 +254,75 @@ func (r *recordingStatusReconciler) readyCondition(
 		)), nil
 	}
 
+	unlabeled, err := r.podsNotCachedByDaemons(ctx, recording)
+	if err != nil {
+		return metav1.Condition{}, err
+	}
+
+	if len(unlabeled) > 0 {
+		return notReady(profilerecordingapi.ReasonPodsNotLabeledForRecording, fmt.Sprintf(
+			"spec.enableMemoryOptimization of the SecurityProfilesOperatorDaemon makes the "+
+				"daemons only record the pods with the label %s=true, which these pods lack, "+
+				"so they do not get recorded: %s",
+			bindata.EnableRecordingLabel, shortList(unlabeled),
+		)), nil
+	}
+
 	return common.Available(), nil
+}
+
+// podsNotCachedByDaemons returns the sorted names of the tracked pods which
+// the daemons do not see, because the SecurityProfilesOperatorDaemon enables
+// memory optimization and the pods lack the label which the daemons cache the
+// pods by then. The recording webhook still sets the recording annotations on
+// them. Without the operator namespace or the SecurityProfilesOperatorDaemon
+// nothing can be told, and no pod is returned.
+func (r *recordingStatusReconciler) podsNotCachedByDaemons(
+	ctx context.Context, recording *profilerecordingapi.ProfileRecording,
+) ([]string, error) {
+	if r.operatorNamespace == "" || len(recording.Status.ActiveWorkloads) == 0 {
+		return nil, nil
+	}
+
+	spod := &spodapi.SecurityProfilesOperatorDaemon{}
+	if err := r.client.Get(
+		ctx, client.ObjectKey{Name: config.SPOdName, Namespace: r.operatorNamespace}, spod,
+	); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("getting SecurityProfilesOperatorDaemon: %w", err)
+	}
+
+	if !ptr.Deref(spod.Spec.EnableMemoryOptimization, false) {
+		return nil, nil
+	}
+
+	var unlabeled []string
+
+	for _, podName := range recording.Status.ActiveWorkloads {
+		// The pod is only read, so the cached one is not copied.
+		pod := &corev1.Pod{}
+		if err := r.client.Get(
+			ctx, client.ObjectKey{Name: podName, Namespace: recording.GetNamespace()}, pod,
+			client.UnsafeDisableDeepCopy,
+		); err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+
+			return nil, fmt.Errorf("getting pod %s: %w", podName, err)
+		}
+
+		if pod.GetLabels()[bindata.EnableRecordingLabel] != "true" {
+			unlabeled = append(unlabeled, podName)
+		}
+	}
+
+	slices.Sort(unlabeled)
+
+	return unlabeled, nil
 }
 
 // notReady returns a false Ready condition with the reason and message.

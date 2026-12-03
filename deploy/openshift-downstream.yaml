@@ -2615,11 +2615,6 @@ spec:
                 description: webhook contains webhook configuration.
                 properties:
                   options:
-                    default:
-                    - name: nodedebuggingpod.spo.io
-                      objectSelector:
-                        matchLabels:
-                          debug.openshift.io/managed-by: oc-debug
                     description: |-
                       options set custom namespace selectors, object selectors and failure
                       mode for SPO's webhooks. There can be at most one entry for each of the

@@ -984,6 +984,14 @@ security context of a pod cannot be changed after its creation.
   admission warning and the binding gets a `ProfileDisabled` event, because
   the nodes do not install it and the containers cannot start until the
   profile gets enabled again.
+- A binding to a profile without status, a partial profile or a profile
+  being deleted does not reject the pod if it is not applied, like a
+  conflicting binding: an image binding when older image bindings of the same
+  kind bind every container of its image, and a wildcard binding when it loses
+  to an older wildcard binding of the same kind. A wildcard binding which wins
+  sets the pod security context, so it rejects the pod even if image bindings
+  bind every container. The profile of a binding which is not applied is not
+  looked up.
 - Image bindings of images which no container of the pod uses do not get
   their profile looked up, so they neither reject nor delay the pod.
 - A binding which is being deleted does not apply to new pods or ephemeral
@@ -995,7 +1003,8 @@ security context of a pod cannot be changed after its creation.
 The names of the bindings applied to a pod are listed in its
 `spo.x-k8s.io/profile-bindings` annotation, and up to 1000 of the workloads
 using a binding in its `status.activeWorkloads`. The `Ready` condition of a
-binding reports whether the referenced profile exists and is installed:
+binding reports whether the binding gets applied to new pods, which includes
+whether the referenced profile exists and is installed:
 
 ```console
 $ kubectl get profilebinding profile-binding -o jsonpath='{.status.conditions[?(@.type=="Ready")]}'
@@ -1007,10 +1016,13 @@ installed, along with its status, `ProfileKindDisabled` that the profile has
 no status because its kind is disabled in the SPOD, and `InvalidPodSelector`
 that the `podSelector` cannot be parsed, so that the binding is not applied to
 any pod. `ProfileDeleting` tells that the profile is being deleted and no pod
-uses it anymore, so that the binding webhook rejects the pods matching the
-binding, and `BindingNotEnabled` that the binding webhook does not select the
+uses it anymore, so that the binding webhook rejects the pods the binding
+gets applied to, and `BindingNotEnabled` that the binding webhook does not select the
 namespace of the binding, by default because it lacks the
 `spo.x-k8s.io/enable-binding` label, so that the binding is not applied.
+`BindingDeleting` tells that the binding is being deleted, so that it is not
+applied to new pods anymore, while the pods it got applied to keep their
+profiles.
 
 ## Profile reference
 

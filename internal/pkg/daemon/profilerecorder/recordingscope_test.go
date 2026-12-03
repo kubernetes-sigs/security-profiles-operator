@@ -32,6 +32,7 @@ import (
 
 	recordingapi "sigs.k8s.io/security-profiles-operator/api/profilerecording/v1"
 	spodapi "sigs.k8s.io/security-profiles-operator/api/spod/v1"
+	"sigs.k8s.io/security-profiles-operator/internal/pkg/config"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/manager/spod/bindata"
 )
 
@@ -323,4 +324,28 @@ func TestAuthorizedProfilesRereadsScopeOnFirstRejection(t *testing.T) {
 	authorize(after)
 	require.Equal(t, namespaceReads+1, mock.GetNamespaceCallCount())
 	require.Equal(t, 1, mock.ListRecordingsCallCount(), "the recording is enabled")
+}
+
+// TestRecordingEnabledInWatchedNamespaces asserts that without a deployed
+// webhook configuration the daemon only accepts the recording annotations of
+// the watched namespaces, like the webhook which the operator deploys. It
+// sets the environment, so it cannot run in parallel.
+func TestRecordingEnabledInWatchedNamespaces(t *testing.T) {
+	t.Setenv(config.RestrictNamespaceEnvKey, "team-a")
+
+	for ns, want := range map[string]bool{"team-a": true, "operator": true, "other": false} {
+		mock := newFakeImpl()
+		mock.GetNamespaceReturns(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: ns, Labels: map[string]string{
+				corev1.LabelMetadataName: ns, bindata.EnableRecordingLabel: "",
+			},
+		}}, nil)
+
+		sut := &RecorderReconciler{impl: mock, log: logr.Discard(), namespace: "operator"}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: ns}}
+
+		enabled, err := sut.recordingEnabled(t.Context(), pod)
+		require.NoError(t, err)
+		require.Equal(t, want, enabled, ns)
+	}
 }

@@ -238,6 +238,13 @@ func (r *RecordingTrackerReconciler) setupStatus(
 			handler.EnqueueRequestsFromMapFunc(status.recordingsInNamespace),
 			builder.OnlyMetadata,
 			builder.WithPredicates(bindata.NamespaceLabelsChanged()),
+		).
+		// With memory optimization, the daemons only see the pods with the
+		// enable recording label. The tracker caches the pods already.
+		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(recordingsOfPod),
+			builder.WithPredicates(enableRecordingLabelChanged()),
 		)
 
 	// The recording webhook skips the logs seccomp recordings while the log
@@ -261,6 +268,38 @@ func (r *RecordingTrackerReconciler) setupStatus(
 	}
 
 	return nil
+}
+
+// enableRecordingLabelChanged passes the updates of a pod which change its
+// enable recording label. The creation and the deletion of a recorded pod
+// change the tracked pods of its recording, which reconciles it already.
+func enableRecordingLabelChanged() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldValue, oldOK := e.ObjectOld.GetLabels()[bindata.EnableRecordingLabel]
+			newValue, newOK := e.ObjectNew.GetLabels()[bindata.EnableRecordingLabel]
+
+			return oldOK != newOK || oldValue != newValue
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+// recordingsOfPod maps a pod to reconcile requests for the recordings which
+// its recording annotations name, see recordingAnnotationsIndex.
+func recordingsOfPod(_ context.Context, obj client.Object) []reconcile.Request {
+	names := recordingAnnotationsIndex(obj)
+
+	requests := make([]reconcile.Request, 0, len(names))
+	for _, name := range names {
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{Name: name, Namespace: obj.GetNamespace()},
+		})
+	}
+
+	return requests
 }
 
 // recordingStatusPredicate passes the changes of a recording which its
