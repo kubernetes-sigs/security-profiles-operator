@@ -33,6 +33,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -213,8 +214,11 @@ func (f *reconcileFixture) nodeStatus(
 ) *secprofnodestatusapi.SecurityProfileNodeStatus {
 	t.Helper()
 
+	// The node statuses of other profiles, like inherited ones, do not count.
 	list := &secprofnodestatusapi.SecurityProfileNodeStatusList{}
-	require.NoError(t, f.client.List(context.Background(), list))
+	require.NoError(t, f.client.List(context.Background(), list, client.MatchingLabels{
+		secprofnodestatusapi.StatusToProfLabel: "SelinuxProfile-" + f.request.Name,
+	}))
 	require.Len(t, list.Items, 1, "expected exactly one node status")
 
 	return &list.Items[0]
@@ -1122,15 +1126,27 @@ func TestReconcileDeletionPolicyInherited(t *testing.T) {
 	require.Equal(t, reconcile.Result{RequeueAfter: common.InUseRetry}, res)
 	require.FileExists(t, policyPath)
 
-	// A profile whose policy does not translate anymore has no policy file
-	// after a restart of the daemon, but its module may still be installed,
-	// so it keeps the policy by its spec. The child without policy file
-	// does not inherit it by its spec.
+	// A profile without policy file and without module, like a disabled
+	// one, inherits nothing on the node, whatever its spec says.
 	unwritten := testProfile()
 	unwritten.Name = "unwritten"
 	unwritten.Spec.Inherit = stale.Spec.Inherit
 	require.NoError(t, f.client.Create(ctx, unwritten))
 	require.NoError(t, os.Remove(f.r.policyPath(child)))
+
+	res, err = f.r.Reconcile(ctx, f.request)
+	require.NoError(t, err)
+	require.Equal(t, reconcile.Result{RequeueAfter: selinuxdPollInterval}, res)
+	require.NoFileExists(t, policyPath)
+
+	// A profile whose policy does not translate anymore has no policy file
+	// after a restart of the daemon, but its module may still be installed,
+	// so it keeps the policy by its spec. The child without policy file
+	// does not inherit it by its spec.
+	require.NoError(t, os.WriteFile(policyPath, []byte("(block my-policy)"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(
+		f.r.moduleStorePath, "targeted", "active", "modules", "400", unwritten.GetPolicyName(),
+	), 0o755))
 
 	res, err = f.r.Reconcile(ctx, f.request)
 	require.NoError(t, err)
@@ -2522,4 +2538,508 @@ func TestReconcileInheritedPermissiveProfileNeedsSPODOption(t *testing.T) {
 	require.Equal(t, secprofnodestatusapi.ProfileStateError, f.nodeStatus(t).Status.Status)
 	require.Contains(t, f.nodeStatus(t).Status.Message, errInheritPermissive.Error())
 	require.Contains(t, f.nodeStatus(t).Status.Message, parent.Name)
+}
+
+// A policy file which cannot be written leaves the generation uninstalled, so
+// the node status tells the error instead of the state of the generation
+// installed before.
+func TestReconcilePolicyFileWriteFailureSetsError(t *testing.T) {
+	t.Parallel()
+
+	f := newReconcileFixture(t, testProfile(), nil,
+		selinuxd(t, true, http.StatusOK, `{"status": "Installed", "msg": ""}`))
+	f.installPolicy(t)
+	f.events() // drains the events of the installation
+
+	// A directory in place of the policy file fails the write.
+	policyPath := f.r.policyPath(f.profile(t))
+	require.NoError(t, os.Remove(policyPath))
+	require.NoError(t, os.MkdirAll(filepath.Join(policyPath, "blocked"), 0o755))
+
+	_, err := f.r.Reconcile(context.Background(), f.request)
+	require.Error(t, err)
+
+	status := f.nodeStatus(t).Status
+	require.Equal(t, secprofnodestatusapi.ProfileStateError, status.Status)
+	require.Contains(t, status.Message, "Cannot write the policy file")
+	require.Len(t, f.events(), 1)
+}
+
+// The emptyDir of a replaced SPOd pod loses the policy file, and the new
+// selinuxd never saw it, so it does not remove the module. The deletion has
+// to remove the module with a reload job, and waits for it, so that the module
+// does not stay in the store for good. Without a module there is nothing to
+// remove beyond the usual reload.
+func TestReconcileDeletionRemovesLeftoverModule(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		module      bool
+		annotations map[string]string
+		wantAction  string
+	}{
+		"module left behind": {
+			module:      true,
+			annotations: map[string]string{policyWrittenAnnotation: "true"},
+			wantAction:  removeModuleReload.action,
+		},
+		"module removed by selinuxd": {
+			annotations: map[string]string{policyWrittenAnnotation: "true"},
+			wantAction:  removeReload.action,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newReconcileFixture(t, testProfile(), nil,
+				selinuxd(t, true, http.StatusNotFound, ""))
+			ctx := context.Background()
+
+			if tc.module {
+				require.NoError(t, os.MkdirAll(filepath.Join(
+					f.r.moduleStorePath,
+					"targeted",
+					"active",
+					"modules",
+					"350",
+					testReconcileProfile,
+				), 0o755))
+			}
+
+			f.prepareDeletionWith(t, tc.annotations)
+
+			res, err := f.r.Reconcile(ctx, f.request)
+			require.NoError(t, err)
+
+			jobs := f.reloadJobs(t)
+			require.Len(t, jobs, 1)
+			require.Equal(t, tc.wantAction, jobs[0].Labels["action"])
+
+			if !tc.module {
+				require.Equal(t, reconcile.Result{}, res)
+
+				return
+			}
+
+			// The deletion waits for the job, whose script gets the name of
+			// the policy from the environment.
+			require.Equal(t, reconcile.Result{RequeueAfter: reloadJobRetryInterval}, res)
+			require.Equal(t, removeModuleScript, jobs[0].Spec.Template.Spec.Containers[0].Args[0])
+			require.Equal(t, []corev1.EnvVar{{
+				Name: reloadJobPolicyNameEnv, Value: testReconcileProfile,
+			}}, jobs[0].Spec.Template.Spec.Containers[0].Env)
+			require.NoError(t, f.client.Get(ctx, f.request.NamespacedName,
+				&selinuxprofileapi.SelinuxProfile{}))
+
+			f.finishReloadJobs(t, batchv1.JobComplete)
+
+			res, err = f.r.Reconcile(ctx, f.request)
+			require.NoError(t, err)
+			require.Equal(t, reconcile.Result{}, res)
+
+			err = f.client.Get(ctx, f.request.NamespacedName, &selinuxprofileapi.SelinuxProfile{})
+			require.True(t, kerrors.IsNotFound(err), "profile should be deleted, got %v", err)
+		})
+	}
+}
+
+// A module whose node status recorded a conflict with a system module is the
+// system one, which the deletion must not remove.
+func TestReconcileDeletionKeepsSystemModule(t *testing.T) {
+	t.Parallel()
+
+	f := newReconcileFixture(t, testProfile(), nil, selinuxd(t, true, http.StatusNotFound, ""))
+	require.NoError(t, os.MkdirAll(filepath.Join(
+		f.r.moduleStorePath, "targeted", "active", "modules", "350", testReconcileProfile,
+	), 0o755))
+	f.prepareDeletionWith(t, map[string]string{
+		policyWrittenAnnotation:        "true",
+		systemModuleConflictAnnotation: "true",
+	})
+
+	_, err := f.r.Reconcile(context.Background(), f.request)
+	require.NoError(t, err)
+
+	for _, job := range f.reloadJobs(t) {
+		require.NotEqual(t, removeModuleReload.action, job.Labels["action"])
+	}
+}
+
+// leftoverModuleFixture prepares the deletion of a profile whose policy file
+// got lost while selinuxd left its module in the store. It returns the
+// directory of the module.
+func leftoverModuleFixture(t *testing.T) (f *reconcileFixture, module string) {
+	t.Helper()
+
+	f = newReconcileFixture(t, testProfile(), nil, selinuxd(t, true, http.StatusNotFound, ""))
+	module = filepath.Join(
+		f.r.moduleStorePath, "targeted", "active", "modules", "350", testReconcileProfile,
+	)
+	require.NoError(t, os.MkdirAll(module, 0o755))
+	f.prepareDeletionWith(t, map[string]string{policyWrittenAnnotation: "true"})
+
+	return f, module
+}
+
+// The module is gone from the store as soon as the job removed it, while the
+// job still reloads the policy. The deletion keeps waiting for that job
+// instead of starting another reload job next to it.
+func TestReconcileDeletionWaitsForModuleRemovalJob(t *testing.T) {
+	t.Parallel()
+
+	f, module := leftoverModuleFixture(t)
+	ctx := context.Background()
+
+	res, err := f.r.Reconcile(ctx, f.request)
+	require.NoError(t, err)
+	require.Equal(t, reconcile.Result{RequeueAfter: reloadJobRetryInterval}, res)
+
+	// semodule -r is done, semodule -R still runs.
+	require.NoError(t, os.RemoveAll(module))
+
+	res, err = f.r.Reconcile(ctx, f.request)
+	require.NoError(t, err)
+	require.Equal(t, reconcile.Result{RequeueAfter: reloadJobRetryInterval}, res)
+
+	jobs := f.reloadJobs(t)
+	require.Len(t, jobs, 1)
+	require.Equal(t, removeModuleReload.action, jobs[0].Labels["action"])
+
+	f.finishReloadJobs(t, batchv1.JobComplete)
+
+	res, err = f.r.Reconcile(ctx, f.request)
+	require.NoError(t, err)
+	require.Equal(t, reconcile.Result{}, res)
+	require.Len(t, f.reloadJobs(t), 1)
+
+	err = f.client.Get(ctx, f.request.NamespacedName, &selinuxprofileapi.SelinuxProfile{})
+	require.True(t, kerrors.IsNotFound(err), "profile should be deleted, got %v", err)
+}
+
+// A failing removal of the module backs off like a failed reload of an
+// installation, and after maxRemoveModuleFailures failures the module stays,
+// which gets reported once, so that the deletion cannot hang forever.
+func TestReconcileDeletionGivesUpOnModuleRemoval(t *testing.T) {
+	t.Parallel()
+
+	f, _ := leftoverModuleFixture(t)
+	ctx := context.Background()
+
+	for failure := 1; failure <= maxRemoveModuleFailures; failure++ {
+		_, err := f.r.Reconcile(ctx, f.request)
+		require.NoError(t, err)
+
+		jobs := f.reloadJobs(t)
+		require.Len(t, jobs, 1, "failure %d", failure)
+		require.Equal(t, removeModuleReload.action, jobs[0].Labels["action"])
+
+		f.finishReloadJobs(t, batchv1.JobFailed)
+
+		res, err := f.r.Reconcile(ctx, f.request)
+		require.NoError(t, err)
+		require.Equal(t, reconcile.Result{RequeueAfter: reloadRetryInterval(failure)}, res)
+		require.Empty(t, f.reloadJobs(t), "the failed job gets replaced")
+
+		if failure == maxRemoveModuleFailures {
+			break
+		}
+
+		// No new job before the backoff passed.
+		res, err = f.r.Reconcile(ctx, f.request)
+		require.NoError(t, err)
+		require.Positive(t, res.RequeueAfter)
+		require.Empty(t, f.reloadJobs(t))
+
+		f.expireReloadBackoff(t)
+	}
+
+	require.Len(t, f.events(), 1, "the first failed job gets reported")
+
+	// The deletion gives up right away, and the reload after the removal
+	// does not wait for the backoff of the failed removals.
+	res, err := f.r.Reconcile(ctx, f.request)
+	require.NoError(t, err)
+	require.Equal(t, reconcile.Result{}, res)
+
+	jobs := f.reloadJobs(t)
+	require.Len(t, jobs, 1)
+	require.Equal(t, removeReload.action, jobs[0].Labels["action"])
+
+	evts := f.events()
+	require.Len(t, evts, 1)
+	require.Contains(t, evts[0], "Leaving the SELinux module")
+
+	err = f.client.Get(ctx, f.request.NamespacedName, &selinuxprofileapi.SelinuxProfile{})
+	require.True(t, kerrors.IsNotFound(err), "profile should be deleted, got %v", err)
+}
+
+// A module of the name at another priority than the one of selinuxd, like a
+// module of the distribution installed after the profile, or one which the
+// init container of the SPOd pods installed, is not the one of the profile
+// and stays.
+func TestReconcileDeletionKeepsModuleOfOtherPriority(t *testing.T) {
+	t.Parallel()
+
+	for _, priority := range []string{"100", "400"} {
+		t.Run(priority, func(t *testing.T) {
+			t.Parallel()
+
+			f := newReconcileFixture(t, testProfile(), nil,
+				selinuxd(t, true, http.StatusNotFound, ""))
+			require.NoError(t, os.MkdirAll(filepath.Join(
+				f.r.moduleStorePath,
+				"targeted",
+				"active",
+				"modules",
+				priority,
+				testReconcileProfile,
+			), 0o755))
+			f.prepareDeletionWith(t, map[string]string{policyWrittenAnnotation: "true"})
+
+			res, err := f.r.Reconcile(context.Background(), f.request)
+			require.NoError(t, err)
+			require.Equal(t, reconcile.Result{}, res)
+
+			jobs := f.reloadJobs(t)
+			require.Len(t, jobs, 1)
+			require.Equal(t, removeReload.action, jobs[0].Labels["action"])
+		})
+	}
+}
+
+// unreadableModuleStore makes the module store of the fixture unreadable,
+// like the store of a node is for the daemon, which does not run as root.
+func unreadableModuleStore(t *testing.T, f *reconcileFixture) {
+	t.Helper()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root reads the module store anyway")
+	}
+
+	require.NoError(t, os.MkdirAll(f.r.moduleStorePath, 0o755))
+	require.NoError(t, os.Chmod(f.r.moduleStorePath, 0o000))
+	t.Cleanup(func() {
+		require.NoError(t, os.Chmod(f.r.moduleStorePath, 0o755))
+	})
+}
+
+// Without a readable module store, a policy file which this daemon did not
+// remove may have left its module behind, so the deletion runs the job which
+// removes it if it is there. A policy file which the daemon removed itself got
+// its module removed by selinuxd.
+func TestReconcileDeletionUnreadableStore(t *testing.T) {
+	t.Parallel()
+
+	for name, removedByDaemon := range map[string]bool{
+		"policy file lost":              false,
+		"policy file removed by daemon": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newReconcileFixture(t, testProfile(), nil,
+				selinuxd(t, true, http.StatusNotFound, ""))
+			ctx := context.Background()
+
+			unreadableModuleStore(t, f)
+
+			if removedByDaemon {
+				require.NoError(t, os.WriteFile(
+					f.r.policyPath(f.profile(t)), []byte("(block my-policy)"), 0o600,
+				))
+			}
+
+			f.prepareDeletionWith(t, map[string]string{policyWrittenAnnotation: "true"})
+
+			res, err := f.r.Reconcile(ctx, f.request)
+			require.NoError(t, err)
+
+			if removedByDaemon {
+				require.Equal(t, reconcile.Result{RequeueAfter: selinuxdPollInterval}, res)
+
+				res, err = f.r.Reconcile(ctx, f.request)
+				require.NoError(t, err)
+				require.Equal(t, reconcile.Result{}, res)
+			}
+
+			jobs := f.reloadJobs(t)
+			require.Len(t, jobs, 1)
+
+			want := removeModuleReload.action
+			if removedByDaemon {
+				want = removeReload.action
+			}
+
+			require.Equal(t, want, jobs[0].Labels["action"])
+		})
+	}
+}
+
+// Without a readable module store, the node status of a profile without
+// policy file tells whether its module may inherit the policy: a profile
+// which never wrote its policy on the node, like a disabled or pending one,
+// does not keep it, one which wrote it does.
+func TestReconcileDeletionUnreadableStoreInheritor(t *testing.T) {
+	t.Parallel()
+
+	for name, written := range map[string]bool{
+		"inheritor never written": false,
+		"inheritor written":       true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newReconcileFixture(t, testProfile(), nil,
+				selinuxd(t, true, http.StatusOK, `{"status": "Installed", "msg": ""}`))
+			ctx := context.Background()
+
+			unreadableModuleStore(t, f)
+
+			child := testProfile()
+			child.Name = "child"
+			child.Spec.Inherit = []selinuxprofileapi.PolicyRef{{
+				Kind: selinuxprofileapi.SelinuxProfilePolicyKind, Name: testReconcileProfile,
+			}}
+			require.NoError(t, f.client.Create(ctx, child))
+
+			childStatus, err := nodestatus.NewForProfileOnNode(child, f.client, testReconcileNode)
+			require.NoError(t, err)
+			_, err = childStatus.Create(ctx)
+			require.NoError(t, err)
+
+			if written {
+				require.NoError(t, childStatus.SetAnnotation(ctx, policyWrittenAnnotation, "true"))
+			}
+
+			policyPath := f.r.policyPath(f.profile(t))
+			require.NoError(t, os.WriteFile(policyPath, []byte("(block my-policy)"), 0o600))
+			f.prepareDeletion(t)
+
+			res, err := f.r.Reconcile(ctx, f.request)
+			require.NoError(t, err)
+
+			if written {
+				require.Equal(t, reconcile.Result{RequeueAfter: common.InUseRetry}, res)
+				require.FileExists(t, policyPath)
+
+				return
+			}
+
+			require.Equal(t, reconcile.Result{RequeueAfter: selinuxdPollInterval}, res)
+			require.NoFileExists(t, policyPath)
+		})
+	}
+}
+
+// rejectJobs makes the API server answer the creation of every job with err.
+func rejectJobs(t *testing.T, f *reconcileFixture, err error) {
+	t.Helper()
+
+	base, ok := f.client.(client.WithWatch)
+	require.True(t, ok)
+
+	f.r.client = interceptor.NewClient(base, interceptor.Funcs{
+		Create: func(
+			ctx context.Context, c client.WithWatch, obj client.Object,
+			opts ...client.CreateOption,
+		) error {
+			if _, isJob := obj.(*batchv1.Job); isJob {
+				return err
+			}
+
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+}
+
+// A job which removes the module but whose creation the API server rejects,
+// like because of a quota, backs off and counts like a failed job, so that
+// the deletion gives up after maxRemoveModuleFailures instead of retrying
+// forever.
+func TestReconcileDeletionModuleRemovalJobRejected(t *testing.T) {
+	t.Parallel()
+
+	f, _ := leftoverModuleFixture(t)
+	ctx := context.Background()
+
+	rejectJobs(t, f, kerrors.NewForbidden(
+		schema.GroupResource{Group: "batch", Resource: "jobs"}, "", errors.New("exceeded quota"),
+	))
+
+	for failure := 1; failure <= maxRemoveModuleFailures; failure++ {
+		res, err := f.r.Reconcile(ctx, f.request)
+		require.NoError(t, err)
+		require.Equal(t, reconcile.Result{RequeueAfter: reloadRetryInterval(failure)}, res)
+		require.Empty(t, f.reloadJobs(t))
+
+		f.expireReloadBackoff(t)
+	}
+
+	require.Len(t, f.events(), 1, "the first failure gets reported")
+
+	// The reload after giving up cannot be created either, which does not
+	// block the deletion, see reloadRemovedPolicy.
+	res, err := f.r.Reconcile(ctx, f.request)
+	require.NoError(t, err)
+	require.Equal(t, reconcile.Result{}, res)
+
+	evts := f.events()
+	require.Len(t, evts, 2)
+	require.Contains(t, evts[0], "Leaving the SELinux module")
+
+	err = f.client.Get(ctx, f.request.NamespacedName, &selinuxprofileapi.SelinuxProfile{})
+	require.True(t, kerrors.IsNotFound(err), "profile should be deleted, got %v", err)
+}
+
+// A failure to talk to the API server, like a timeout of the creation or a
+// failed lookup of the own pod, backs off without counting, so that a while
+// of API server trouble does not leave the module behind.
+func TestReconcileDeletionModuleRemovalTransientFailures(t *testing.T) {
+	t.Parallel()
+
+	for name, prepare := range map[string]func(*testing.T, *reconcileFixture){
+		"creation times out": func(t *testing.T, f *reconcileFixture) {
+			t.Helper()
+			rejectJobs(t, f, kerrors.NewServerTimeout(
+				schema.GroupResource{Group: "batch", Resource: "jobs"}, "create", 1,
+			))
+		},
+		"own pod not found": func(t *testing.T, f *reconcileFixture) {
+			t.Helper()
+
+			f.r.podName = "missing-pod"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, _ := leftoverModuleFixture(t)
+			ctx := context.Background()
+
+			prepare(t, f)
+
+			for range 2 * maxRemoveModuleFailures {
+				res, err := f.r.Reconcile(ctx, f.request)
+				require.NoError(t, err)
+				require.Equal(t, reconcile.Result{RequeueAfter: reloadRetryInterval(1)}, res)
+			}
+
+			failures, _ := f.r.reloadFailureCount(f.profile(t), removeModuleReload.action)
+			require.Zero(t, failures)
+			require.Empty(t, f.events())
+			require.NoError(t, f.client.Get(ctx, f.request.NamespacedName,
+				&selinuxprofileapi.SelinuxProfile{}))
+		})
+	}
+}
+
+// The job only removes the module at the priority of selinuxd, see
+// selinuxdModulePriorities, and the shell expands the glob of each priority.
+func TestRemoveModuleScript(t *testing.T) {
+	t.Parallel()
+
+	require.Contains(t, removeModuleScript,
+		`for dir in /var/lib/selinux/*/active/modules/350/"$POLICY_NAME"; do`)
+	require.NotContains(t, removeModuleScript, "modules/{")
+	require.NotContains(t, removeModuleScript, "/400/")
 }

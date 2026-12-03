@@ -108,7 +108,7 @@ func TestSyscallsResetOfOtherPodKeepsCollection(t *testing.T) {
 
 	_, err = sut.ResetSyscalls(t.Context(), collect)
 	require.NoError(t, err)
-	require.Zero(t, sut.syscalls.data.Len())
+	require.Empty(t, sut.syscalls.data)
 }
 
 func TestSyscalls(t *testing.T) {
@@ -136,14 +136,14 @@ func TestSyscalls(t *testing.T) {
 
 	_, err = sut.ResetSyscalls(t.Context(), &api.SyscallsRequest{Profile: profile})
 	require.NoError(t, err)
-	require.Zero(t, sut.syscalls.data.Len())
+	require.Empty(t, sut.syscalls.data)
 
 	_, err = sut.Syscalls(t.Context(), &api.SyscallsRequest{Profile: profile})
 	require.Equal(t, codes.NotFound, status.Code(err))
 
 	// The lines read after the reset are not recorded again.
 	require.False(t, sut.syscalls.insert(profile, "", containerID, "close"))
-	require.Zero(t, sut.syscalls.data.Len())
+	require.Empty(t, sut.syscalls.data)
 
 	// Resetting a profile which is not recorded is fine.
 	_, err = sut.ResetSyscalls(t.Context(), &api.SyscallsRequest{Profile: "other"})
@@ -178,7 +178,7 @@ func TestSyscallsCollect(t *testing.T) {
 
 	_, err = sut.ResetSyscalls(t.Context(), request)
 	require.NoError(t, err)
-	require.Zero(t, sut.syscalls.data.Len())
+	require.Empty(t, sut.syscalls.data)
 
 	// Collecting a profile without syscalls does not stop its recording, a
 	// pod which starts with the same profile later records it.
@@ -236,7 +236,7 @@ func TestSyscallsCollectPerContainer(t *testing.T) {
 
 	_, err = sut.ResetSyscalls(t.Context(), request)
 	require.NoError(t, err)
-	require.Zero(t, sut.syscalls.data.Len())
+	require.Empty(t, sut.syscalls.data)
 	require.False(t, sut.syscalls.insert(profile, "", later, "write"))
 }
 
@@ -255,7 +255,7 @@ func TestSyscallsResetWithoutCollect(t *testing.T) {
 
 	_, err = sut.ResetSyscalls(t.Context(), &api.SyscallsRequest{Profile: profile})
 	require.NoError(t, err)
-	require.Zero(t, sut.syscalls.data.Len())
+	require.Empty(t, sut.syscalls.data)
 
 	require.False(t, sut.syscalls.insert(profile, "", containerID, "read"))
 	require.False(t, sut.syscalls.insert(profile, "", "other", "write"))
@@ -304,7 +304,7 @@ func TestAvcs(t *testing.T) {
 
 	_, err = sut.ResetAvcs(t.Context(), &api.AvcRequest{Profile: profile})
 	require.NoError(t, err)
-	require.Zero(t, sut.avcs.data.Len())
+	require.Empty(t, sut.avcs.data)
 
 	_, err = sut.Avcs(t.Context(), &api.AvcRequest{Profile: profile})
 	require.Equal(t, codes.NotFound, status.Code(err))
@@ -339,7 +339,7 @@ func TestAvcsCollect(t *testing.T) {
 
 	_, err = sut.ResetAvcs(t.Context(), request)
 	require.NoError(t, err)
-	require.Zero(t, sut.avcs.data.Len())
+	require.Empty(t, sut.avcs.data)
 }
 
 func TestAvcsInvalidJson(t *testing.T) {

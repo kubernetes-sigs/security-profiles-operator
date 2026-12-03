@@ -31,7 +31,7 @@ fi
 VM=$1
 ARCHIVE=$2
 
-# Outside of the synced repository, which the shared folder of the Debian VM
+# Outside of the synced repository, which the shared folder of the Fedora VM
 # would write back to the host.
 REMOTE_ARCHIVE=/tmp/image.tar
 

@@ -19,6 +19,13 @@ inputs:
   path:
     description: The directory to download it to
     required: true
+  report-infra:
+    description: >-
+      Whether a download which fails twice gets annotated as a failure of the
+      CI infrastructure, which the rerun-infra-failures workflow reruns. Pass
+      false when the job already failed otherwise, so that the rerun does not
+      repeat a real failure.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -30,7 +37,25 @@ runs:
         JOB: ${{ inputs.job }}
         STEP: ${{ inputs.step }}
       run: hack/ci/wait-for-artifact.sh "$NAME" "$JOB" "$STEP"
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    # The download of a large artifact sometimes breaks off, like with
+    # ECONNRESET, after the job waited for the artifact for minutes, so it
+    # gets a second attempt.
+    - id: download
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      continue-on-error: true
       with:
         name: ${{ inputs.name }}
         path: ${{ inputs.path }}
+    - id: retry
+      if: steps.download.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+    # The title lets the rerun-infra-failures workflow rerun the job.
+    - name: Report the failed download
+      if: failure() && steps.retry.outcome == 'failure' && inputs.report-infra == 'true'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: echo "::error title=CI infrastructure::Downloading the artifact $NAME failed twice"

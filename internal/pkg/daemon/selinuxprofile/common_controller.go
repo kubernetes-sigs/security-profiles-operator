@@ -36,7 +36,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -102,6 +101,10 @@ const (
 	// installation got reloaded, see policyHash.
 	reloadInstallPolicyHashAnnotation = "spo.x-k8s.io/selinux-policy-reload-hash"
 	reloadRemoveGenerationAnnotation  = "spo.x-k8s.io/selinux-policy-reload-remove-generation"
+	// reloadRemoveModuleGenerationAnnotation records the generation whose
+	// module a reload job removed from the module store, see
+	// removeModuleReload.
+	reloadRemoveModuleGenerationAnnotation = "spo.x-k8s.io/selinux-policy-reload-remove-module-generation"
 
 	// policyWrittenAnnotation is set on the node status of a profile before
 	// its policy file gets written on the node. The policy file lives in an
@@ -165,7 +168,7 @@ type ReconcileSelinux struct {
 
 	// reported is the last error which keeps a profile from being
 	// installed, per profile, see reportInstallError.
-	reported common.Reports[installError]
+	reported common.Reports[common.Rejection]
 
 	// reloadNeedsMu guards reloadNeeds.
 	reloadNeedsMu sync.Mutex
@@ -206,6 +209,15 @@ type ReconcileSelinux struct {
 	// counted removal, so that the next removal counts again.
 	removalsCounted common.Reports[types.UID]
 
+	// removedPolicyFiles holds the profiles whose policy file this daemon
+	// removed, which selinuxd saw being deleted, so that it removed their
+	// module, see moduleLeftBehind.
+	removedPolicyFiles common.Reports[types.UID]
+
+	// leftoverReported holds the profiles whose module got left in the store
+	// after maxRemoveModuleFailures failed removals, see removeLeftoverModule.
+	leftoverReported common.Reports[types.UID]
+
 	// reloadCreationReported holds the generation of the profiles whose
 	// failure to create a reload job got reported, see reloadInstalledPolicy.
 	reloadCreationReported common.Reports[profileGeneration]
@@ -215,16 +227,6 @@ type ReconcileSelinux struct {
 type profileGeneration struct {
 	uid        types.UID
 	generation int64
-}
-
-// installError is an error which keeps a generation of a profile from being
-// installed. The UID tells apart a profile which got created again under the
-// same name.
-type installError struct {
-	uid        types.UID
-	generation int64
-	reason     string
-	msg        string
 }
 
 // policyDirectory returns the directory selinuxd picks up policies from.
@@ -399,7 +401,6 @@ func (r *ReconcileSelinux) Reconcile(
 	reqLogger := r.log.WithValues("profile", request.Name)
 	reqLogger.V(config.VerboseLevel).Info("Reconciling object", "controller", r.controllerName)
 
-	// Fetch the object instance
 	oh, err := r.objectHandlerInit(ctx, r.client, request.NamespacedName, r.namespace)
 	if err != nil {
 		if kerrors.IsNotFound(err) {
@@ -426,9 +427,10 @@ func (r *ReconcileSelinux) Reconcile(
 
 	if !instance.GetDeletionTimestamp().IsZero() {
 		// The counted removal is kept until the profile is gone, a retry
-		// must not count it again.
+		// must not count it again. The failed reload jobs of the removal
+		// back off like the ones of an installation, whose failures do not
+		// match the generation of the deletion.
 		r.reported.Forget(request.NamespacedName)
-		r.forgetReloadFailures(request.NamespacedName)
 
 		res, err := common.ReconcileDeletion(
 			ctx, instance, nodeStatus, r.client, reqLogger, r.errorReporter(), deletionReasons(),
@@ -451,7 +453,8 @@ func (r *ReconcileSelinux) Reconcile(
 
 		// The node released the profile, which needs no reload anymore.
 		if err == nil && res.IsZero() {
-			r.forgetReloadNeeds(instance.GetUID(), installReload, removeReload)
+			r.forgetReloadNeeds(instance.GetUID(), installReload, removeReload, removeModuleReload)
+			r.forgetReloadFailures(request.NamespacedName)
 		}
 
 		return res, err
@@ -499,11 +502,10 @@ func (r *ReconcileSelinux) reportError(obj runtime.Object, reason, action, msg s
 func (r *ReconcileSelinux) reportInstallError(
 	sp selinuxprofileapi.SelinuxProfileObject, reason, msg string,
 ) {
-	report := installError{
-		uid: sp.GetUID(), generation: sp.GetGeneration(), reason: reason, msg: msg,
-	}
-
-	if !r.reported.ShouldReport(client.ObjectKeyFromObject(sp), report) {
+	if !r.reported.ShouldReport(
+		client.ObjectKeyFromObject(sp),
+		common.NewRejection(sp, reason, msg),
+	) {
 		return
 	}
 
@@ -518,6 +520,8 @@ func (r *ReconcileSelinux) forgetProfile(key types.NamespacedName) {
 	r.forgetReloadFailures(key)
 	r.removalsCounted.Forget(key)
 	r.reloadCreationReported.Forget(key)
+	r.leftoverReported.Forget(key)
+	r.removedPolicyFiles.Forget(key)
 }
 
 func (r *ReconcileSelinux) reconcilePolicy(
@@ -549,7 +553,13 @@ func (r *ReconcileSelinux) reconcilePolicy(
 		return res, err
 	}
 
-	if err := nodeStatus.SetAnnotation(ctx, policyWrittenAnnotation, "true"); err != nil {
+	// The policy got through checkConflicts, so a conflict with a system
+	// module recorded before got resolved, and the module in the store is the
+	// one of the profile from now on, see moduleLeftBehind.
+	if err := nodeStatus.SetAnnotations(ctx, map[string]string{
+		policyWrittenAnnotation:        "true",
+		systemModuleConflictAnnotation: "",
+	}); err != nil {
 		r.reportError(sp, reasonCannotUpdatePolicyStatus, util.EventActionUpdate, err.Error())
 
 		return reconcile.Result{}, fmt.Errorf("recording the policy file: %w", err)
@@ -558,6 +568,17 @@ func (r *ReconcileSelinux) reconcilePolicy(
 	policyUpdated, err := r.writePolicyFile(sp, cil, l)
 	if err != nil {
 		r.reportError(sp, reasonCannotWritePolicyFile, util.EventActionInstall, err.Error())
+
+		// The node status would keep the state of the generation installed
+		// before, which this one did not reach.
+		msg := fmt.Sprintf("Cannot write the policy file on %s: %s", r.nodeName, err.Error())
+		if statusErr := r.setNodeStatusWithMessage(
+			ctx, sp, nodeStatus, secprofnodestatusapi.ProfileStateError, msg,
+		); statusErr != nil {
+			return reconcile.Result{}, errors.Join(
+				fmt.Errorf("creating policy file: %w", err), statusErr,
+			)
+		}
 
 		return reconcile.Result{}, fmt.Errorf("creating policy file: %w", err)
 	}
@@ -710,8 +731,9 @@ func (r *ReconcileSelinux) checkConflicts(
 // waitForAncestors returns true with the result of the reconcile if the
 // profiles the policy inherits from are not installed yet: the policy inherits
 // their blocks, so it can only be installed after them. An installed policy
-// whose file stays the same does not get installed again, so it does not wait
-// for an inherited profile which is being updated.
+// whose file stays the same does not get installed again, so it neither waits
+// for an inherited profile which is being updated nor fails with one which
+// became unusable: its module stays loaded and enforced.
 func (r *ReconcileSelinux) waitForAncestors(
 	ctx context.Context,
 	sp selinuxprofileapi.SelinuxProfileObject,
@@ -720,6 +742,10 @@ func (r *ReconcileSelinux) waitForAncestors(
 	cil string,
 	l logr.Logger,
 ) (reconcile.Result, bool, error) {
+	if r.installedAndUnchanged(ctx, sp, nodeStatus, cil) {
+		return reconcile.Result{}, false, nil
+	}
+
 	installed, err := r.inheritedProfilesInstalled(ctx, oh, l)
 	if errors.Is(err, errInheritedProfileUnusable) {
 		msg := fmt.Sprintf("Profile cannot be installed on %s: %s", r.nodeName, err.Error())
@@ -740,7 +766,7 @@ func (r *ReconcileSelinux) waitForAncestors(
 		return reconcile.Result{}, true, fmt.Errorf("checking inherited profiles: %w", err)
 	}
 
-	if installed || r.installedAndUnchanged(ctx, sp, nodeStatus, cil) {
+	if installed {
 		return reconcile.Result{}, false, nil
 	}
 
@@ -858,15 +884,7 @@ func (r *ReconcileSelinux) handlePolicyStatus(
 		evstr := "Successfully saved profile to disk on " + r.nodeName
 
 		r.metrics.IncSelinuxProfileUpdate()
-		r.record.Eventf(
-			sp,
-			nil,
-			corev1.EventTypeNormal,
-			reasonInstalledPolicy,
-			util.EventActionInstall,
-			"%s",
-			evstr,
-		)
+		common.RecordInstalled(r.record, sp, reasonInstalledPolicy, evstr)
 	}
 
 	return reloadRes, reloadErr
@@ -1083,13 +1101,9 @@ func (r *ReconcileSelinux) setNodeStatusWithMessage(
 	state secprofnodestatusapi.ProfileState,
 	message string,
 ) error {
-	if err := nodeStatus.SetNodeStatusWithMessage(ctx, state, message); err != nil {
-		r.reportError(sp, reasonCannotUpdatePolicyStatus, util.EventActionUpdate, err.Error())
-
-		return fmt.Errorf("setting node status to %s: %w", state, err)
-	}
-
-	return nil
+	return r.errorReporter().SetNodeStatus(
+		ctx, nodeStatus, sp, reasonCannotUpdatePolicyStatus, state, message,
+	)
 }
 
 // handleValidationError marks a profile which failed validation. Failures
@@ -1218,6 +1232,10 @@ type reloadKind struct {
 	// replaces a failed job. Otherwise the reload is recorded once the job
 	// exists, even if it failed.
 	waitForCompletion bool
+	// removesModule makes the job remove the module of the policy from the
+	// module store before the reload. Only its own job does that, so the
+	// reload jobs of other policies do not count for it.
+	removesModule bool
 }
 
 var (
@@ -1238,6 +1256,19 @@ var (
 		action:      "remove",
 		annotation:  reloadRemoveGenerationAnnotation,
 		eventAction: util.EventActionRemove,
+	}
+
+	// removeModuleReload removes a module which selinuxd does not know
+	// anymore, see moduleLeftBehind. Unlike removeReload it holds up the
+	// deletion of the profile until the job completed: otherwise the module
+	// would stay in the store for good, where it conflicts with a profile of
+	// the same name created later.
+	removeModuleReload = reloadKind{
+		action:            "remove-module",
+		annotation:        reloadRemoveModuleGenerationAnnotation,
+		eventAction:       util.EventActionRemove,
+		waitForCompletion: true,
+		removesModule:     true,
 	}
 )
 
@@ -1279,7 +1310,10 @@ func (r *ReconcileSelinux) reloadPolicy(
 		}
 	}
 
-	if lastReloadGeneration == reloadGeneration && lastReloadHash == hash {
+	// The hash of a kind without a hash annotation only tells its jobs and
+	// failures apart, see removeLeftoverModule.
+	if lastReloadGeneration == reloadGeneration &&
+		(kind.hashAnnotation == "" || lastReloadHash == hash) {
 		l.V(config.VerboseLevel).Info("Reload already performed for policy generation, skipping",
 			"generation", reloadGeneration, "policyName", sp.GetPolicyName(), "action", action)
 
@@ -1332,8 +1366,8 @@ func (r *ReconcileSelinux) reloadPolicy(
 	}
 
 	// A removed policy does not need the reload of its installation anymore.
-	if kind.action == removeReload.action {
-		r.forgetReloadNeeds(sp.GetUID(), installReload, removeReload)
+	if kind.action != installReload.action {
+		r.forgetReloadNeeds(sp.GetUID(), installReload, removeReload, removeModuleReload)
 	} else {
 		r.forgetReloadNeeds(sp.GetUID(), kind)
 	}
@@ -1488,12 +1522,14 @@ func (r *ReconcileSelinux) reconcileDeletePolicy(
 		return reconcile.Result{RequeueAfter: selinuxdPollInterval}, nil
 	}
 
+	leftover := r.moduleLeftBehind(ctx, sp, nodeStatus)
+
 	// semodule cannot remove a module which another installed module
 	// inherits, and selinuxd does not retry a removal which failed. The
 	// policy stays until the policies which inherit it are gone. A policy
 	// which this node never wrote, like one which conflicts with a system
 	// module, is not installed and blocks nothing.
-	if _, statErr := os.Stat(r.policyPath(sp)); statErr == nil {
+	if _, statErr := os.Stat(r.policyPath(sp)); statErr == nil || leftover {
 		inheritor, err := r.inheritingProfile(ctx, sp)
 		if err != nil {
 			return reconcile.Result{}, err
@@ -1515,6 +1551,22 @@ func (r *ReconcileSelinux) reconcileDeletePolicy(
 	polStatus, err := getPolicyStatus(ctx, sp, r.httpc)
 
 	if errors.Is(err, errPolicyNotFound) {
+		// selinuxd only removes the module of a policy file which it saw,
+		// which a selinuxd started after the policy file got lost never did.
+		// The module is gone from the store once the job removed it, which
+		// still reloads the policy then, see removeModuleReload. Without a
+		// readable store, moduleLeftBehind does not change its answer while
+		// the job runs.
+		if !leftover && r.moduleStoreReadable() {
+			if leftover, err = r.reloadJobExists(ctx, sp, removeModuleReload); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
+
+		if leftover {
+			return r.removeLeftoverModule(ctx, sp, nodeStatus, l)
+		}
+
 		// The reload is needed even if this profile never triggered one: the
 		// reload of any other profile loads the whole policy store, and
 		// releases before the reload annotation did not record one.
@@ -1678,13 +1730,128 @@ func (r *ReconcileSelinux) reloadRemovedPolicy(
 	return res, err
 }
 
+// moduleLeftBehind returns true if the module of the policy may be in the
+// module store at a priority of selinuxd while its policy file is gone, and
+// the node status tells that this node wrote the policy. That happens when the
+// policy file got lost with the emptyDir of a replaced SPOd pod: selinuxd only
+// removes the module of a policy file which it saw being deleted. A module of
+// a node status which recorded a conflict with a system module, or which
+// tells nothing, may be a system module, which must stay, like a module at
+// another priority. A module store which cannot be read, which it usually
+// cannot without root, does not tell whether the module is there: unless this
+// daemon removed the policy file itself, see removedPolicyFiles, the module
+// may have been left, and the reload job which removes it does nothing
+// without it, see removeModuleScript.
+func (r *ReconcileSelinux) moduleLeftBehind(
+	ctx context.Context,
+	sp selinuxprofileapi.SelinuxProfileObject,
+	nodeStatus *nodestatus.StatusClient,
+) bool {
+	if !r.policyFileMissing(sp) || !r.policyMayBeWritten(ctx, nodeStatus) {
+		return false
+	}
+
+	if conflict, err := nodeStatus.GetAnnotation(ctx, systemModuleConflictAnnotation); err != nil ||
+		conflict != "" {
+		return false
+	}
+
+	installed, err := selinuxModuleInstalledAt(
+		r.selinuxModuleStorePath(), sp.GetPolicyName(), selinuxdModulePriorities,
+	)
+	if err != nil {
+		removedUID, removed := r.removedPolicyFiles.Reported(client.ObjectKeyFromObject(sp))
+
+		return !removed || removedUID != sp.GetUID()
+	}
+
+	return installed
+}
+
+// moduleStoreReadable returns true if the module store can be read, which it
+// usually cannot without root.
+func (r *ReconcileSelinux) moduleStoreReadable() bool {
+	_, err := selinuxModuleInstalledAt(r.selinuxModuleStorePath(), "", selinuxdModulePriorities)
+
+	return err == nil
+}
+
+// maxRemoveModuleFailures is the number of failed reload jobs after which the
+// deletion leaves a module in the store which it cannot remove, like one which
+// a leftover module of a profile which is gone inherits. The failures back off
+// up to a couple of minutes, see reloadRetryInterval.
+const maxRemoveModuleFailures = 5
+
+// removeLeftoverModule removes the module which selinuxd left in the store,
+// see moduleLeftBehind, with a reload job, and reloads the kernel policy. The
+// deletion of the profile waits for it, see removeModuleReload, unless the
+// removal failed maxRemoveModuleFailures times: then the module stays, which
+// gets reported once, and the deletion goes on like for a removed module.
+func (r *ReconcileSelinux) removeLeftoverModule(
+	ctx context.Context,
+	sp selinuxprofileapi.SelinuxProfileObject,
+	nodeStatus *nodestatus.StatusClient,
+	l logr.Logger,
+) (reconcile.Result, error) {
+	// The action tells the failed jobs apart from the ones of the reload
+	// after the removal, which does not wait for the backoff of the removal.
+	hash := removeModuleReload.action
+
+	if failures, reason := r.reloadFailureCount(sp, hash); failures >= maxRemoveModuleFailures {
+		if r.leftoverReported.ShouldReport(client.ObjectKeyFromObject(sp), sp.GetUID()) {
+			msg := fmt.Sprintf(
+				"Leaving the SELinux module %s in the module store of %s after %d failed removals, "+
+					"remove it with semodule -r: %s",
+				sp.GetPolicyName(),
+				r.nodeName,
+				failures,
+				reason,
+			)
+			l.Info(msg)
+			r.reportError(sp, reasonCannotRemovePolicy, util.EventActionRemove, msg)
+		}
+
+		return r.reloadRemovedPolicy(ctx, sp, nodeStatus, l)
+	}
+
+	l.Info("Removing the module which selinuxd left in the store", "policyName", sp.GetPolicyName())
+
+	res, err := r.reloadPolicy(ctx, sp, nodeStatus, removeModuleReload, hash, l)
+	if errors.Is(err, errReloadJobRejected) {
+		// Like a failed job, a job whose creation got rejected, like because
+		// of a quota, backs off and counts for maxRemoveModuleFailures.
+		l.Error(err, "Failed to create the job which removes the module, retrying")
+
+		return r.retryFailedReload(sp, removeModuleReload, hash, err.Error(), l), nil
+	}
+
+	if errors.Is(err, errCreateReloadJob) {
+		// A failure to talk to the API server, like a timeout while listing
+		// the reload jobs, does not tell anything about the removal, so it
+		// backs off without counting for maxRemoveModuleFailures.
+		failures, _ := r.reloadFailureCount(sp, hash)
+		delay := reloadRetryInterval(max(failures, 1))
+		l.Error(err, "Failed to create the job which removes the module, retrying",
+			"retryAfter", delay)
+
+		return reconcile.Result{RequeueAfter: delay}, nil
+	}
+
+	if err == nil && res.IsZero() && r.countRemoval(sp) {
+		l.Info("Policy removed")
+	}
+
+	return res, err
+}
+
 // inheritingProfile returns the name of a profile whose policy on this node
 // inherits the one of sp, or an empty string if there is none. The policy file
 // of a profile tells it, like the module which selinuxd installed from it, and
 // not its spec, which may have changed or failed to validate since. A profile
 // without policy file, like after a restart of the daemon, whose policy no
 // longer translates, may still have its module installed, so its spec tells it
-// then. A policy file which outlived its profile does not count.
+// while the module store holds that module. A policy file which outlived its
+// profile does not count.
 func (r *ReconcileSelinux) inheritingProfile(
 	ctx context.Context, sp selinuxprofileapi.SelinuxProfileObject,
 ) (string, error) {
@@ -1707,7 +1874,7 @@ func (r *ReconcileSelinux) inheritingProfile(
 			continue
 		}
 
-		inherits, err := r.policyInherits(other, inherit, func() bool {
+		inherits, err := r.policyInherits(ctx, other, inherit, func() bool {
 			return slices.ContainsFunc(
 				other.Spec.Inherit,
 				func(ref selinuxprofileapi.PolicyRef) bool {
@@ -1736,7 +1903,7 @@ func (r *ReconcileSelinux) inheritingProfile(
 			continue
 		}
 
-		inherits, err := r.policyInherits(other, inherit, func() bool {
+		inherits, err := r.policyInherits(ctx, other, inherit, func() bool {
 			return inherit.MatchString(other.Spec.Policy)
 		})
 		if err != nil {
@@ -1752,15 +1919,39 @@ func (r *ReconcileSelinux) inheritingProfile(
 }
 
 // policyInherits reports whether the policy file of the profile matches
-// inherit, or, without a policy file, whether specInherits.
+// inherit, or, without a policy file, whether specInherits while its module
+// may be installed on this node. A profile without module, like a disabled,
+// partial or pending one, or one which failed before it got installed,
+// inherits nothing on this node. The module store tells whether the module is
+// installed, and the node status of the profile tells it if the store cannot
+// be read, which it usually cannot without root, see policyMayBeWritten.
 func (r *ReconcileSelinux) policyInherits(
+	ctx context.Context,
 	sp selinuxprofileapi.SelinuxProfileObject,
 	inherit *regexp.Regexp,
 	specInherits func() bool,
 ) (bool, error) {
 	content, err := os.ReadFile(r.policyPath(sp))
 	if errors.Is(err, os.ErrNotExist) {
-		return specInherits(), nil
+		if !specInherits() {
+			return false, nil
+		}
+
+		installed, storeErr := selinuxModuleInstalled(
+			r.selinuxModuleStorePath(), sp.GetPolicyName(),
+		)
+		if storeErr == nil {
+			return installed, nil
+		}
+
+		nsc, err := nodestatus.NewForProfileOnNode(sp, r.client, r.nodeName)
+		if err != nil {
+			return false, fmt.Errorf(
+				"creating node status client for %s: %w", sp.GetName(), err,
+			)
+		}
+
+		return r.policyMayBeWritten(ctx, nsc), nil
 	} else if err != nil {
 		return false, fmt.Errorf("reading the policy which may inherit the policy: %w", err)
 	}
@@ -1777,6 +1968,8 @@ func (r *ReconcileSelinux) reconcileDeletePolicyFile(sp selinuxprofileapi.Selinu
 
 	err := os.Remove(policyPath)
 	if err == nil {
+		r.removedPolicyFiles.ShouldReport(client.ObjectKeyFromObject(sp), sp.GetUID())
+
 		return reconcile.Result{RequeueAfter: selinuxdPollInterval}, nil
 	}
 
@@ -1929,6 +2122,45 @@ func isSELinuxModuleInstalled(moduleStorePath, name string) bool {
 	installed, err := selinuxModuleInstalled(moduleStorePath, name)
 
 	return err == nil && installed
+}
+
+// selinuxdModulePriorities are the priorities which selinuxd installs the
+// modules at: 350 with its default policycoreutils backend, which runs
+// semodule -X 350, as it does in the SPOd pods. The default priority of
+// semodule, 400, holds the modules which the init container of the SPOd pods
+// installs, like the udica templates and selinuxrecording, which a profile of
+// the same name must not remove. The modules of the distribution are at 100.
+var selinuxdModulePriorities = []string{"350"}
+
+// selinuxModuleInstalledAt is selinuxModuleInstalled for the priorities.
+func selinuxModuleInstalledAt(moduleStorePath, name string, priorities []string) (bool, error) {
+	var firstErr error
+
+	stores, err := os.ReadDir(moduleStorePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		firstErr = fmt.Errorf("reading SELinux module store: %w", err)
+	}
+
+	for _, store := range stores {
+		if !store.IsDir() {
+			continue
+		}
+
+		for _, priority := range priorities {
+			fi, err := os.Stat(
+				filepath.Join(moduleStorePath, store.Name(), "active", "modules", priority, name),
+			)
+			if err == nil && fi.IsDir() {
+				return true, nil
+			}
+
+			if err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+				firstErr = fmt.Errorf("reading SELinux module store: %w", err)
+			}
+		}
+	}
+
+	return false, firstErr
 }
 
 // selinuxModuleInstalled checks whether an SELinux module with the given name

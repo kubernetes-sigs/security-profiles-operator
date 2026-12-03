@@ -511,19 +511,20 @@ static __always_inline int submit_new_pid(u32 mntns, u64 key)
 
 // clear_seccomp drops the syscalls recorded during the container
 // initialization. Only the first initialization of a key is the container
-// start, the later ones are execs into the running container.
-static __always_inline u32 clear_seccomp(u64 key)
+// start, the later ones are execs into the running container. It returns true
+// if it dropped the syscalls of the key, whose recording starts over then
+// without the key being new.
+static __always_inline bool clear_seccomp(u64 key)
 {
     // A reused key belongs to another workload, which has to be cleared on
     // its start again.
     static const u8 one = 1;
     if (unique_keys() && bpf_map_update_elem(&seccomp_initialized, &key, &one,
                                              BPF_NOEXIST) != 0) {
-        return 0;
+        return false;
     }
     trace_hook("clear_seccomp key=%llu", key);
-    bpf_map_delete_elem(&recorded_syscalls, &key);
-    return 0;
+    return bpf_map_delete_elem(&recorded_syscalls, &key) == 0;
 }
 
 // clear_apparmor is clear_seccomp for the AppArmor data, which the userspace
@@ -1220,32 +1221,26 @@ int BPF_PROG(file_mprotect, struct vm_area_struct * vma, unsigned long reqprot,
     return register_path_event(&file->f_path, file_flags);
 }
 
-// The per syscall tracepoints, like syscalls/sys_enter_socket, pass a struct
-// syscall_trace_enter instead of the struct trace_event_raw_sys_enter of
-// raw_syscalls/sys_enter. Its syscall number is an int instead of a long, so
-// the arguments follow at another offset if the common fields do not end on
-// an 8 byte boundary, like on PREEMPT_RT kernels. CO-RE relocates the
-// arguments against the kernel layout of the struct.
-SEC("tracepoint/syscalls/sys_enter_socket")
-int sys_enter_socket(struct syscall_trace_enter * ctx)
+// The sockets get recorded in the LSM hook, which every way of creating a
+// socket passes, unlike the socket syscall, which IORING_OP_SOCKET of io_uring
+// does not enter. Sockets which the kernel creates for itself, like the ones of
+// its network file systems, are not the ones of the workload. The type comes
+// without its SOCK_NONBLOCK and SOCK_CLOEXEC flags here.
+SEC("lsm/socket_create")
+int BPF_PROG(socket_create, int family, int sock_type, int protocol, int kern)
 {
-    if (!_is_recording_cached)
+    if (!_is_recording_cached || kern)
         return 0;
     u64 key;
     u32 mntns = get_mntns_key(&key);
     if (!mntns)
         return 0;
-    trace_hook("sys_enter_socket");
+    trace_hook("socket_create");
 
-    u64 domain, type;
-    if (bpf_core_read(&domain, sizeof(domain), &ctx->args[0]) != 0) {
-        return 0;
-    }
+    u64 domain = (u32)family;
+    u64 type = (u32)sock_type;
     // The userspace does not record unix sockets, see socketUse.
     if (domain == AF_UNIX) {
-        return 0;
-    }
-    if (bpf_core_read(&type, sizeof(type), &ctx->args[1]) != 0) {
         return 0;
     }
 
@@ -1267,8 +1262,8 @@ int sys_enter_socket(struct syscall_trace_enter * ctx)
         return 0;
     }
 
-    // The domain goes into the upper half of the flags, the type together
-    // with its SOCK_NONBLOCK and SOCK_CLOEXEC flags into the lower one.
+    // The domain goes into the upper half of the flags, the type into the
+    // lower one.
     if (submit_event(EVENT_TYPE_APPARMOR_SOCKET, mntns, key,
                      (domain << 32) | (type & 0xffffffff)) != 0) {
         report_again(&recorded_sockets, key, bit);
@@ -1556,8 +1551,10 @@ int sys_enter(struct trace_event_raw_sys_enter * args)
         is_container_init()) {
         if (is_exec_syscall(syscall_id)) {
             clear_apparmor(mntns, key);
-        } else {
-            clear_seccomp(key);
+        } else if (clear_seccomp(key)) {
+            // The process got reported with the key before, the syscalls
+            // which get recorded again below do not report it again.
+            reported = true;
         }
     }
 

@@ -43,8 +43,10 @@ JOB=$2
 STEP=${3:-}
 
 # The requests of all jobs of the repository share the rate limit of
-# GITHUB_TOKEN, every poll makes one.
-INTERVAL=60
+# GITHUB_TOKEN, every poll makes one or two. The jobs which wait for the image
+# start its tests as soon as it is there, so they poll often, which keeps
+# their requests far below the 15000 per hour of the repository.
+INTERVAL=20
 TIMEOUT=3600
 
 RUN="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

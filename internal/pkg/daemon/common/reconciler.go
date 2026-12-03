@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -70,13 +71,43 @@ type ErrorReporter struct {
 // Report increments the error metric for reason and records a warning event
 // with the provided action and message on obj.
 func (e ErrorReporter) Report(obj runtime.Object, reason, action, msg string) {
+	e.report(obj, nil, reason, action, msg)
+}
+
+// report is Report for an event which may be about a related object.
+func (e ErrorReporter) report(obj, related runtime.Object, reason, action, msg string) {
 	if e.IncError != nil {
 		e.IncError(reason)
 	}
 
 	if e.Record != nil {
-		e.Record.Eventf(obj, nil, corev1.EventTypeWarning, reason, action, "%s", msg)
+		e.Record.Eventf(obj, related, corev1.EventTypeWarning, reason, action, "%s", msg)
 	}
+}
+
+// RecordInstalled records the normal event of a profile which the node
+// installed.
+func RecordInstalled(record util.EventRecorder, obj runtime.Object, reason, msg string) {
+	record.Eventf(obj, nil, corev1.EventTypeNormal, reason, util.EventActionInstall, "%s", msg)
+}
+
+// SetNodeStatus sets the state of the node status of profile, with a message
+// which tells why the profile is in it, and reports a failure with reason.
+func (e ErrorReporter) SetNodeStatus(
+	ctx context.Context,
+	nsc *nodestatus.StatusClient,
+	profile runtime.Object,
+	reason string,
+	state secprofnodestatusapi.ProfileState,
+	message string,
+) error {
+	if err := nsc.SetNodeStatusWithMessage(ctx, state, message); err != nil {
+		e.Report(profile, reason, util.EventActionUpdate, err.Error())
+
+		return fmt.Errorf("setting node status to %s: %w", strings.ToLower(string(state)), err)
+	}
+
+	return nil
 }
 
 // DeletionReasons holds profile-type-specific event reason strings used
@@ -221,11 +252,10 @@ func MarkInstalled(
 		return false, nil
 	}
 
-	if err := nsc.SetNodeStatus(ctx, secprofnodestatusapi.ProfileStateInstalled); err != nil {
-		log.Error(err, "cannot update node status")
-		reporter.Report(profile, ReasonCannotUpdateStatus, util.EventActionUpdate, err.Error())
-
-		return false, fmt.Errorf("setting node status to installed: %w", err)
+	if err := reporter.SetNodeStatus(
+		ctx, nsc, profile, ReasonCannotUpdateStatus, secprofnodestatusapi.ProfileStateInstalled, "",
+	); err != nil {
+		return false, err
 	}
 
 	return true, nil
@@ -283,10 +313,15 @@ func ReconcileDisabled(
 		}
 	}
 
-	if err := nsc.SetNodeStatus(ctx, secprofnodestatusapi.ProfileStateDisabled); err != nil {
-		reporter.Report(profile, reasons.CannotUpdateStatus, util.EventActionUpdate, err.Error())
-
-		return reconcile.Result{}, fmt.Errorf("setting node status to disabled: %w", err)
+	if err := reporter.SetNodeStatus(
+		ctx,
+		nsc,
+		profile,
+		reasons.CannotUpdateStatus,
+		secprofnodestatusapi.ProfileStateDisabled,
+		"",
+	); err != nil {
+		return reconcile.Result{}, err
 	}
 
 	log.Info("Disabled profile is not on the node")

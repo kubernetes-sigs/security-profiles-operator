@@ -36,7 +36,11 @@ const (
 	// running once its pod is ready. It writes every two seconds and stops
 	// at the first write which the policy does not allow.
 	errorloggerRunTime = 10 * time.Second
-	errorloggerPolicy  = `
+	// errorloggerCreateTimeout bounds the wait until the kubelet tried to
+	// create the errorlogger container, which includes pulling its image on
+	// the first pod of a node.
+	errorloggerCreateTimeout = 5 * time.Minute
+	errorloggerPolicy        = `
 apiVersion: security-profiles-operator.x-k8s.io/v1
 kind: SelinuxProfile
 metadata:
@@ -135,6 +139,9 @@ spec:
         - write
 `
 
+	// The pods use throwawayImage, which the suite pulls anyway and whose tag
+	// gets pulled only once per node.
+	//
 	//nolint:lll // full yaml
 	podWithPolicyFmt = `
 apiVersion: v1
@@ -144,7 +151,7 @@ metadata:
 spec:
   containers:
   - name: errorlogger
-    image: "registry.access.redhat.com/ubi9/ubi-minimal:latest"
+    image: "` + throwawayImage + `"
     command: ["/bin/bash"]
     args: ["-c", "set -eux; while true; do echo \"Time: $(date). Some error info.\" >> /var/log/test.log; sleep 2; done"]
     securityContext:
@@ -239,6 +246,7 @@ func (e *e2e) testCaseSelinuxIncompletePolicy() {
 	)
 	e.writeAndCreate(podWithPolicy, "pod-w-incomplete-policy.yml")
 	e.kubectlCleanup("pod", "errorlogger")
+	e.waitForErrorloggerCreated()
 
 	// note: this would have been much nicer with kubectl wait --jsonpath, but I found it racy incase the status
 	// doesn't exist yet. So we're polling instead.
@@ -389,6 +397,7 @@ func (e *e2e) testCaseSelinuxIncompleteDisabledPolicy(nodes []string) {
 	)
 	e.writeAndCreate(podWithPolicy, "pod-w-incomplete-disabled-policy.yml")
 	e.kubectlCleanup("pod", "errorlogger")
+	e.waitForErrorloggerCreated()
 
 	// The pod might still be in creating state.
 	e.eventually(selinuxWaitTimeout, defaultPollInterval, func() error {
@@ -433,6 +442,21 @@ func (e *e2e) assertErrorloggerKeepsRunning() {
 
 	log := e.kubectl("logs", "errorlogger", "-c", "errorlogger")
 	e.NotContains(log, "Permission denied")
+}
+
+// waitForErrorloggerCreated waits until the kubelet pulled the image of the
+// errorlogger pod and tried to create its container, so that the waits for
+// the outcome of its policy do not include the image pull.
+func (e *e2e) waitForErrorloggerCreated() {
+	e.eventually(errorloggerCreateTimeout, defaultPollInterval, func() error {
+		state := e.kubectl("get", "pods", "errorlogger",
+			"-o", "jsonpath={.status.containerStatuses[0].state}")
+		if state == "" || strings.Contains(state, `"ContainerCreating"`) {
+			return fmt.Errorf("the errorlogger container is still being created: %q", state)
+		}
+
+		return nil
+	})
 }
 
 func (e *e2e) assertSelinuxPolicyIsInstalled(nodes []string, policy string) {

@@ -31,7 +31,6 @@ import (
 	"k8s.io/client-go/rest"
 	api_metrics "sigs.k8s.io/security-profiles-operator/api/grpc/metrics"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/auditsource"
-	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/tailer"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/types"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/podindex"
 )
@@ -127,15 +126,6 @@ type FakeImpl struct {
 		result1 *rest.Config
 		result2 error
 	}
-	LinesStub        func(*tailer.Tailer) <-chan string
-	linesMutex       sync.RWMutex
-	linesArgsForCall []FakeImplLinesArgs
-	linesReturns     struct {
-		result1 <-chan string
-	}
-	linesReturnsOnCall map[int]struct {
-		result1 <-chan string
-	}
 	ListenStub        func(context.Context, string, string) (net.Listener, error)
 	listenMutex       sync.RWMutex
 	listenArgsForCall []FakeImplListenArgs
@@ -180,15 +170,6 @@ type FakeImpl struct {
 	processStartTimeReturnsOnCall map[int]struct {
 		result1 time.Duration
 		result2 error
-	}
-	ReasonStub        func(*tailer.Tailer) error
-	reasonMutex       sync.RWMutex
-	reasonArgsForCall []FakeImplReasonArgs
-	reasonReturns     struct {
-		result1 error
-	}
-	reasonReturnsOnCall map[int]struct {
-		result1 error
 	}
 	RemoveAllStub        func(string) error
 	removeAllMutex       sync.RWMutex
@@ -239,28 +220,14 @@ type FakeImpl struct {
 		result1 os.FileInfo
 		result2 error
 	}
-	StopTailStub        func(*tailer.Tailer)
-	stopTailMutex       sync.RWMutex
-	stopTailArgsForCall []FakeImplStopTailArgs
-	TailErrStub         func(auditsource.AuditLineSource) error
-	tailErrMutex        sync.RWMutex
-	tailErrArgsForCall  []FakeImplTailErrArgs
-	tailErrReturns      struct {
+	TailErrStub        func(auditsource.AuditLineSource) error
+	tailErrMutex       sync.RWMutex
+	tailErrArgsForCall []FakeImplTailErrArgs
+	tailErrReturns     struct {
 		result1 error
 	}
 	tailErrReturnsOnCall map[int]struct {
 		result1 error
-	}
-	TailFileStub        func(string, tailer.Config) (*tailer.Tailer, error)
-	tailFileMutex       sync.RWMutex
-	tailFileArgsForCall []FakeImplTailFileArgs
-	tailFileReturns     struct {
-		result1 *tailer.Tailer
-		result2 error
-	}
-	tailFileReturnsOnCall map[int]struct {
-		result1 *tailer.Tailer
-		result2 error
 	}
 	UptimeStub        func() (time.Duration, error)
 	uptimeMutex       sync.RWMutex
@@ -312,11 +279,6 @@ type FakeImplExecRequestIDForPIDArgs struct {
 	Arg1 int
 }
 
-// FakeImplLinesArgs holds the arguments of one call to Lines.
-type FakeImplLinesArgs struct {
-	Arg1 *tailer.Tailer
-}
-
 // FakeImplListenArgs holds the arguments of one call to Listen.
 type FakeImplListenArgs struct {
 	Arg1 context.Context
@@ -346,11 +308,6 @@ type FakeImplProcessStartTimeArgs struct {
 	Arg1 int
 }
 
-// FakeImplReasonArgs holds the arguments of one call to Reason.
-type FakeImplReasonArgs struct {
-	Arg1 *tailer.Tailer
-}
-
 // FakeImplRemoveAllArgs holds the arguments of one call to RemoveAll.
 type FakeImplRemoveAllArgs struct {
 	Arg1 string
@@ -378,20 +335,9 @@ type FakeImplStatArgs struct {
 	Arg1 string
 }
 
-// FakeImplStopTailArgs holds the arguments of one call to StopTail.
-type FakeImplStopTailArgs struct {
-	Arg1 *tailer.Tailer
-}
-
 // FakeImplTailErrArgs holds the arguments of one call to TailErr.
 type FakeImplTailErrArgs struct {
 	Arg1 auditsource.AuditLineSource
-}
-
-// FakeImplTailFileArgs holds the arguments of one call to TailFile.
-type FakeImplTailFileArgs struct {
-	Arg1 string
-	Arg2 tailer.Config
 }
 
 func (fake *FakeImpl) AuditInc(arg1 context.Context, arg2 api_metrics.MetricsClient) (api_metrics.Metrics_AuditIncClient, error) {
@@ -927,73 +873,6 @@ func (fake *FakeImpl) InClusterConfigReturnsOnCall(i int, result1 *rest.Config, 
 	}{result1, result2}
 }
 
-func (fake *FakeImpl) Lines(arg1 *tailer.Tailer) <-chan string {
-	fake.linesMutex.Lock()
-	ret, specificReturn := fake.linesReturnsOnCall[len(fake.linesArgsForCall)]
-	fake.linesArgsForCall = append(fake.linesArgsForCall, FakeImplLinesArgs{arg1})
-	stub := fake.LinesStub
-	fakeReturns := fake.linesReturns
-	fake.recordInvocation("Lines", []interface{}{arg1})
-	fake.linesMutex.Unlock()
-	if stub != nil {
-		return stub(arg1)
-	}
-	if specificReturn {
-		return ret.result1
-	}
-	return fakeReturns.result1
-}
-
-func (fake *FakeImpl) LinesCallCount() int {
-	fake.linesMutex.RLock()
-	defer fake.linesMutex.RUnlock()
-	return len(fake.linesArgsForCall)
-}
-
-func (fake *FakeImpl) LinesCalls(stub func(*tailer.Tailer) <-chan string) {
-	fake.linesMutex.Lock()
-	defer fake.linesMutex.Unlock()
-	fake.LinesStub = stub
-}
-
-func (fake *FakeImpl) LinesArgsForCall(i int) *tailer.Tailer {
-	fake.linesMutex.RLock()
-	defer fake.linesMutex.RUnlock()
-	argsForCall := fake.linesArgsForCall[i]
-	return argsForCall.Arg1
-}
-
-func (fake *FakeImpl) LinesArgs() []FakeImplLinesArgs {
-	fake.linesMutex.RLock()
-	defer fake.linesMutex.RUnlock()
-	args := make([]FakeImplLinesArgs, len(fake.linesArgsForCall))
-	copy(args, fake.linesArgsForCall)
-	return args
-}
-
-func (fake *FakeImpl) LinesReturns(result1 <-chan string) {
-	fake.linesMutex.Lock()
-	defer fake.linesMutex.Unlock()
-	fake.LinesStub = nil
-	fake.linesReturns = struct {
-		result1 <-chan string
-	}{result1}
-}
-
-func (fake *FakeImpl) LinesReturnsOnCall(i int, result1 <-chan string) {
-	fake.linesMutex.Lock()
-	defer fake.linesMutex.Unlock()
-	fake.LinesStub = nil
-	if fake.linesReturnsOnCall == nil {
-		fake.linesReturnsOnCall = make(map[int]struct {
-			result1 <-chan string
-		})
-	}
-	fake.linesReturnsOnCall[i] = struct {
-		result1 <-chan string
-	}{result1}
-}
-
 func (fake *FakeImpl) Listen(arg1 context.Context, arg2 string, arg3 string) (net.Listener, error) {
 	fake.listenMutex.Lock()
 	ret, specificReturn := fake.listenReturnsOnCall[len(fake.listenArgsForCall)]
@@ -1312,73 +1191,6 @@ func (fake *FakeImpl) ProcessStartTimeReturnsOnCall(i int, result1 time.Duration
 		result1 time.Duration
 		result2 error
 	}{result1, result2}
-}
-
-func (fake *FakeImpl) Reason(arg1 *tailer.Tailer) error {
-	fake.reasonMutex.Lock()
-	ret, specificReturn := fake.reasonReturnsOnCall[len(fake.reasonArgsForCall)]
-	fake.reasonArgsForCall = append(fake.reasonArgsForCall, FakeImplReasonArgs{arg1})
-	stub := fake.ReasonStub
-	fakeReturns := fake.reasonReturns
-	fake.recordInvocation("Reason", []interface{}{arg1})
-	fake.reasonMutex.Unlock()
-	if stub != nil {
-		return stub(arg1)
-	}
-	if specificReturn {
-		return ret.result1
-	}
-	return fakeReturns.result1
-}
-
-func (fake *FakeImpl) ReasonCallCount() int {
-	fake.reasonMutex.RLock()
-	defer fake.reasonMutex.RUnlock()
-	return len(fake.reasonArgsForCall)
-}
-
-func (fake *FakeImpl) ReasonCalls(stub func(*tailer.Tailer) error) {
-	fake.reasonMutex.Lock()
-	defer fake.reasonMutex.Unlock()
-	fake.ReasonStub = stub
-}
-
-func (fake *FakeImpl) ReasonArgsForCall(i int) *tailer.Tailer {
-	fake.reasonMutex.RLock()
-	defer fake.reasonMutex.RUnlock()
-	argsForCall := fake.reasonArgsForCall[i]
-	return argsForCall.Arg1
-}
-
-func (fake *FakeImpl) ReasonArgs() []FakeImplReasonArgs {
-	fake.reasonMutex.RLock()
-	defer fake.reasonMutex.RUnlock()
-	args := make([]FakeImplReasonArgs, len(fake.reasonArgsForCall))
-	copy(args, fake.reasonArgsForCall)
-	return args
-}
-
-func (fake *FakeImpl) ReasonReturns(result1 error) {
-	fake.reasonMutex.Lock()
-	defer fake.reasonMutex.Unlock()
-	fake.ReasonStub = nil
-	fake.reasonReturns = struct {
-		result1 error
-	}{result1}
-}
-
-func (fake *FakeImpl) ReasonReturnsOnCall(i int, result1 error) {
-	fake.reasonMutex.Lock()
-	defer fake.reasonMutex.Unlock()
-	fake.ReasonStub = nil
-	if fake.reasonReturnsOnCall == nil {
-		fake.reasonReturnsOnCall = make(map[int]struct {
-			result1 error
-		})
-	}
-	fake.reasonReturnsOnCall[i] = struct {
-		result1 error
-	}{result1}
 }
 
 func (fake *FakeImpl) RemoveAll(arg1 string) error {
@@ -1722,44 +1534,6 @@ func (fake *FakeImpl) StatReturnsOnCall(i int, result1 os.FileInfo, result2 erro
 	}{result1, result2}
 }
 
-func (fake *FakeImpl) StopTail(arg1 *tailer.Tailer) {
-	fake.stopTailMutex.Lock()
-	fake.stopTailArgsForCall = append(fake.stopTailArgsForCall, FakeImplStopTailArgs{arg1})
-	stub := fake.StopTailStub
-	fake.recordInvocation("StopTail", []interface{}{arg1})
-	fake.stopTailMutex.Unlock()
-	if stub != nil {
-		stub(arg1)
-	}
-}
-
-func (fake *FakeImpl) StopTailCallCount() int {
-	fake.stopTailMutex.RLock()
-	defer fake.stopTailMutex.RUnlock()
-	return len(fake.stopTailArgsForCall)
-}
-
-func (fake *FakeImpl) StopTailCalls(stub func(*tailer.Tailer)) {
-	fake.stopTailMutex.Lock()
-	defer fake.stopTailMutex.Unlock()
-	fake.StopTailStub = stub
-}
-
-func (fake *FakeImpl) StopTailArgsForCall(i int) *tailer.Tailer {
-	fake.stopTailMutex.RLock()
-	defer fake.stopTailMutex.RUnlock()
-	argsForCall := fake.stopTailArgsForCall[i]
-	return argsForCall.Arg1
-}
-
-func (fake *FakeImpl) StopTailArgs() []FakeImplStopTailArgs {
-	fake.stopTailMutex.RLock()
-	defer fake.stopTailMutex.RUnlock()
-	args := make([]FakeImplStopTailArgs, len(fake.stopTailArgsForCall))
-	copy(args, fake.stopTailArgsForCall)
-	return args
-}
-
 func (fake *FakeImpl) TailErr(arg1 auditsource.AuditLineSource) error {
 	fake.tailErrMutex.Lock()
 	ret, specificReturn := fake.tailErrReturnsOnCall[len(fake.tailErrArgsForCall)]
@@ -1825,76 +1599,6 @@ func (fake *FakeImpl) TailErrReturnsOnCall(i int, result1 error) {
 	fake.tailErrReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
-}
-
-func (fake *FakeImpl) TailFile(arg1 string, arg2 tailer.Config) (*tailer.Tailer, error) {
-	fake.tailFileMutex.Lock()
-	ret, specificReturn := fake.tailFileReturnsOnCall[len(fake.tailFileArgsForCall)]
-	fake.tailFileArgsForCall = append(fake.tailFileArgsForCall, FakeImplTailFileArgs{arg1, arg2})
-	stub := fake.TailFileStub
-	fakeReturns := fake.tailFileReturns
-	fake.recordInvocation("TailFile", []interface{}{arg1, arg2})
-	fake.tailFileMutex.Unlock()
-	if stub != nil {
-		return stub(arg1, arg2)
-	}
-	if specificReturn {
-		return ret.result1, ret.result2
-	}
-	return fakeReturns.result1, fakeReturns.result2
-}
-
-func (fake *FakeImpl) TailFileCallCount() int {
-	fake.tailFileMutex.RLock()
-	defer fake.tailFileMutex.RUnlock()
-	return len(fake.tailFileArgsForCall)
-}
-
-func (fake *FakeImpl) TailFileCalls(stub func(string, tailer.Config) (*tailer.Tailer, error)) {
-	fake.tailFileMutex.Lock()
-	defer fake.tailFileMutex.Unlock()
-	fake.TailFileStub = stub
-}
-
-func (fake *FakeImpl) TailFileArgsForCall(i int) (string, tailer.Config) {
-	fake.tailFileMutex.RLock()
-	defer fake.tailFileMutex.RUnlock()
-	argsForCall := fake.tailFileArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *FakeImpl) TailFileArgs() []FakeImplTailFileArgs {
-	fake.tailFileMutex.RLock()
-	defer fake.tailFileMutex.RUnlock()
-	args := make([]FakeImplTailFileArgs, len(fake.tailFileArgsForCall))
-	copy(args, fake.tailFileArgsForCall)
-	return args
-}
-
-func (fake *FakeImpl) TailFileReturns(result1 *tailer.Tailer, result2 error) {
-	fake.tailFileMutex.Lock()
-	defer fake.tailFileMutex.Unlock()
-	fake.TailFileStub = nil
-	fake.tailFileReturns = struct {
-		result1 *tailer.Tailer
-		result2 error
-	}{result1, result2}
-}
-
-func (fake *FakeImpl) TailFileReturnsOnCall(i int, result1 *tailer.Tailer, result2 error) {
-	fake.tailFileMutex.Lock()
-	defer fake.tailFileMutex.Unlock()
-	fake.TailFileStub = nil
-	if fake.tailFileReturnsOnCall == nil {
-		fake.tailFileReturnsOnCall = make(map[int]struct {
-			result1 *tailer.Tailer
-			result2 error
-		})
-	}
-	fake.tailFileReturnsOnCall[i] = struct {
-		result1 *tailer.Tailer
-		result2 error
-	}{result1, result2}
 }
 
 func (fake *FakeImpl) Uptime() (time.Duration, error) {

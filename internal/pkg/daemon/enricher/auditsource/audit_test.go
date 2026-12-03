@@ -17,6 +17,7 @@ limitations under the License.
 package auditsource
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -435,6 +436,26 @@ func TestExtractAuditLineUidGid(t *testing.T) {
 			require.Equal(t, tc.gid, line.Gid)
 		})
 	}
+}
+
+// TestExtractAuditLineTruncatedSyscall asserts that a seccomp record which got
+// cut within its syscall number, like by the limit of printk on the length of
+// a kernel log line with a long executable, is dropped instead of recording a
+// wrong syscall.
+func TestExtractAuditLineTruncatedSyscall(t *testing.T) {
+	t.Parallel()
+
+	const record = `audit: type=1326 audit(1612299677.115:549067): auid=4294967295 ` +
+		`uid=0 gid=0 ses=4294967295 pid=3109464 comm="sh" exe="/bin/busybox" sig=0 ` +
+		`arch=c000003e syscall=257 compat=0 ip=0x7fce771ae923 code=0x7ffc0000`
+
+	line, err := ExtractAuditLine(record)
+	require.NoError(t, err)
+	require.EqualValues(t, 257, line.SystemCallID)
+
+	truncated := record[:strings.Index(record, "syscall=257")+len("syscall=25")]
+	_, err = ExtractAuditLine(truncated)
+	require.ErrorIs(t, err, ErrUnsupportedLine)
 }
 
 func TestExtractProcessID(t *testing.T) {

@@ -761,7 +761,8 @@ func (b *AppArmorRecorder) handleCapabilityEvent(capEvent *bpfEvent) {
 // The recorder triggers this after container initialization to make sure that
 // permissions needed for setup are not included in the final profile.
 func (b *AppArmorRecorder) clearKey(event *bpfEvent) {
-	b.logger.Info("Clearing", "key", event.Key)
+	// Every container start while recording passes here.
+	b.logger.V(config.VerboseLevel).Info("Clearing", "key", event.Key)
 	b.Clear([]uint64{event.Key})
 }
 

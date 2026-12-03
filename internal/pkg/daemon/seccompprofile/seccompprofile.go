@@ -61,6 +61,14 @@ const (
 	// default reconcile timeout.
 	reconcileTimeout = 5 * time.Minute
 
+	// pullTimeout bounds the pull of a base profile, including the retry with
+	// the public trusted root, see pullArtifact. The controller reconciles
+	// the profiles of the node one at a time, so a registry which does not
+	// answer must not hold up the installations, removals and in-use
+	// releases of every other profile for the whole reconcile timeout. A
+	// base profile is small, and a failed pull backs off, see pullFailures.
+	pullTimeout = time.Minute
+
 	filePermissionMode os.FileMode = 0o644
 
 	// The directories of the profiles need the execute bit for the owner,
@@ -175,10 +183,10 @@ type Reconciler struct {
 	// without seccomp.
 	unsupported common.UnsupportedReports
 	// rejections remembers the profiles which got reported as rejected.
-	rejections common.Reports[rejection]
+	rejections common.Reports[common.Rejection]
 	// conflicts remembers the profiles which got reported for a file
 	// conflict with another profile, by the name of the other profile.
-	conflicts common.Reports[rejection]
+	conflicts common.Reports[common.Rejection]
 	// pullFailures backs off the pulls of OCI base profiles which failed.
 	pullFailures pullFailures
 	// writtenStates keeps the node status states this node wrote.
@@ -295,31 +303,15 @@ func (r *Reconciler) Setup(
 		Complete(r)
 }
 
-// profileChangedPredicate passes the changes of a profile which the node has
-// to act on. Without it every node reconciles every profile on each write of
-// its status by the manager, of the syscalls annotation and of the finalizers
-// of the other nodes, and reads the profile file each time.
+// profileChangedPredicate is common.ProfileChangedPredicate, which also
+// covers the sibling profiles: creation and removal always pass, which covers
+// a sibling profile going away.
 //
 // An earlier version of this filter (8c13a1ee6) was reverted (e6c88a7d6) on
 // the suspicion of breaking the e2e tests, which passed on a retry later. It
 // used WithEventFilter, which also filtered the SPOD and base profile watches.
-// This one only applies to the watches of the profile itself, where nothing
-// else is lost:
-//   - The API server bumps the generation when it sets the deletion
-//     timestamp, so a deletion passes.
-//   - Creation and removal always pass, which covers the initial list after a
-//     restart of the daemon and a sibling profile going away.
-//   - A partial profile being merged, and the status label added by the
-//     node status client, are label changes.
-//   - A disabled or deleted profile which pods still use waits for the
-//     removal of the in-use finalizer, which InUseReleasedPredicate passes.
-//     Everything else which waits for a change of the metadata requeues
-//     itself after a delay.
-var profileChangedPredicate = predicate.Or(
-	predicate.GenerationChangedPredicate{},
-	predicate.LabelChangedPredicate{},
-	common.InUseReleasedPredicate,
-)
+// This one only applies to the watches of the profile itself.
+var profileChangedPredicate = common.ProfileChangedPredicate
 
 // handleAllowedSyscallsChanged enqueues every profile when the allow lists of
 // the SPOD change, so that each one gets validated again: the ones which got
@@ -663,7 +655,9 @@ func (r *Reconciler) resolveSyscallsForProfile(
 		key := newPullKey(from, &spod.Spec.Security)
 
 		if item := r.baseProfiles.Get(key); item != nil {
-			l.Info("Using cached base profile", "baseProfile", from)
+			// Every resync of the daemon cache passes here, for every
+			// profile with a base profile on every node.
+			l.V(config.VerboseLevel).Info("Using cached base profile", "baseProfile", from)
 
 			baseProfile = item.Value()
 		} else {
@@ -701,7 +695,7 @@ func (r *Reconciler) resolveSyscallsForProfile(
 
 		baseProfile = profile
 
-		l.Info(
+		l.V(config.VerboseLevel).Info(
 			"Set remote base seccomp profile",
 			"baseProfile", baseProfile.Name,
 			"seccompProfile", sp.Name,
@@ -867,6 +861,9 @@ func (r *Reconciler) pullArtifact(
 	official bool,
 	l logr.Logger,
 ) (*artifact.PullResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, pullTimeout)
+	defer cancel()
+
 	platform := &v1.Platform{
 		Architecture: runtime.GOARCH,
 		OS:           runtime.GOOS,
@@ -1201,11 +1198,11 @@ func (r *Reconciler) setErrorStatus(
 	nodeStatus *nodestatus.StatusClient,
 	err error,
 ) {
-	if statusErr := nodeStatus.SetNodeStatusWithMessage(
-		ctx, secprofnodestatusapi.ProfileStateError, err.Error(),
-	); statusErr != nil {
-		r.reportError(sp, common.ReasonCannotUpdateStatus, util.EventActionUpdate, statusErr)
-	}
+	//nolint:errcheck // reported, the caller returns err
+	_ = r.errorReporter().SetNodeStatus(
+		ctx, nodeStatus, sp, common.ReasonCannotUpdateStatus,
+		secprofnodestatusapi.ProfileStateError, err.Error(),
+	)
 }
 
 // writeProfile writes the profile file unless another profile owns it, in
@@ -1257,15 +1254,7 @@ func (r *Reconciler) writeProfile(
 		evstr := "Successfully saved profile to disk on " + r.nodeName
 		l.Info(evstr)
 		r.metrics.IncSeccompProfileUpdate()
-		r.record.Eventf(
-			sp,
-			nil,
-			corev1.EventTypeNormal,
-			reasonSavedProfile,
-			util.EventActionInstall,
-			"%s",
-			evstr,
-		)
+		common.RecordInstalled(r.record, sp, reasonSavedProfile, evstr)
 	}
 
 	return reconcile.Result{}, nil
@@ -1292,7 +1281,10 @@ func (r *Reconciler) rejectProfile(
 ) error {
 	// Every resync rejects an unchanged profile again, which is only worth
 	// an error once.
-	if r.rejections.ShouldReport(client.ObjectKeyFromObject(sp), newRejection(sp, reason)) {
+	if r.rejections.ShouldReport(
+		client.ObjectKeyFromObject(sp),
+		common.NewRejection(sp, reason, ""),
+	) {
 		l.Error(rejectErr, "Not installing profile")
 		r.reportError(sp, reason, util.EventActionInstall, rejectErr)
 	} else {
@@ -1323,15 +1315,10 @@ func (r *Reconciler) rejectProfile(
 		return fmt.Errorf("removing rejected profile: %w", err)
 	}
 
-	if err := nodeStatus.SetNodeStatusWithMessage(
-		ctx, secprofnodestatusapi.ProfileStateError, rejectErr.Error(),
-	); err != nil {
-		r.reportError(sp, common.ReasonCannotUpdateStatus, util.EventActionUpdate, err)
-
-		return fmt.Errorf("setting node status to error: %w", err)
-	}
-
-	return nil
+	return r.errorReporter().SetNodeStatus(
+		ctx, nodeStatus, sp, common.ReasonCannotUpdateStatus,
+		secprofnodestatusapi.ProfileStateError, rejectErr.Error(),
+	)
 }
 
 // installedProfileAllowed reports whether the installed file of the profile is
@@ -1653,7 +1640,10 @@ func (r *Reconciler) handleFileConflict(
 
 	// The conflict is checked again every fileConflictRetry, which is only
 	// worth a warning once per generation and owner, like a rejection.
-	if r.conflicts.ShouldReport(client.ObjectKeyFromObject(sp), newRejection(sp, owner)) {
+	if r.conflicts.ShouldReport(
+		client.ObjectKeyFromObject(sp),
+		common.NewRejection(sp, owner, ""),
+	) {
 		l.Error(conflictErr, "Not saving profile")
 		r.reportError(sp, reasonProfileFileConflict, util.EventActionInstall, conflictErr)
 	} else {

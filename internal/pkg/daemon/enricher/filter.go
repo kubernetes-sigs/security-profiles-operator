@@ -30,15 +30,20 @@ import (
 )
 
 // GetEnricherFilters parses the filters of the enricher from their JSON
-// encoding and sorts them by priority. A filter with an unknown level counts
-// as Metadata, like in the released versions, and gets a warning: a typo like
-// "none" logs the lines the filter is meant to drop. A filter without
-// matchKeys gets a warning too, as it never matches.
+// encoding and sorts them by priority. An empty encoding has no filters. A
+// filter with an unknown level counts as Metadata, like in the released
+// versions, and gets a warning: a typo like "none" logs the lines the filter
+// is meant to drop. A filter without matchKeys gets a warning too, as it never
+// matches.
 func GetEnricherFilters(
 	enricherFiltersJsonStr string,
 	logger logr.Logger,
 ) ([]types.EnricherFilterOptions, error) {
-	var enricherFilters []types.EnricherFilterOptions
+	enricherFilters := []types.EnricherFilterOptions{}
+	if strings.TrimSpace(enricherFiltersJsonStr) == "" {
+		return enricherFilters, nil
+	}
+
 	if err := json.Unmarshal([]byte(enricherFiltersJsonStr), &enricherFilters); err != nil {
 		logger.Error(err, "failed to unmarshal enricher filters",
 			"enricherFiltersJsonStr", enricherFiltersJsonStr)

@@ -31,6 +31,10 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/setup-vagrant
+    # A boot which fails or hangs gets annotated as a failure of the CI
+    # infrastructure, which the rerun-infra-failures workflow reruns, see
+    # hack/ci/vagrant-up.sh, like a download of the Fedora box which fails,
+    # see hack/ci/add-fedora-box.sh.
     - name: Boot Virtual Machine
       shell: bash
       env:

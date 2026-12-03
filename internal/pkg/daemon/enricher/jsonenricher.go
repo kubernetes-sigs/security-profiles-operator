@@ -37,7 +37,6 @@ import (
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/bpfrecorder"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/common"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/auditsource"
-	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/tailer"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/types"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/util"
 )
@@ -85,9 +84,9 @@ type JsonEnricher struct {
 	// warned holds the warnings about unknown syscalls which got logged
 	// already, which would otherwise be logged for every audit line.
 	warned onceWarner
-	// logFilePaths returns the files to follow, at most two, see
+	// source reads the audit log, or syslog while it does not exist, see
 	// common.LogFilePaths.
-	logFilePaths func() []string
+	source auditsource.AuditLineSource
 }
 
 type JsonEnricherOptions struct {
@@ -99,16 +98,9 @@ type JsonEnricherOptions struct {
 	EnricherFiltersJson string
 }
 
-// jsonEnricherDefaultOptions are the options of NewJsonEnricherArgs for the
-// ones which are not set.
-var jsonEnricherDefaultOptions = JsonEnricherOptions{
-	AuditFreq:           time.Minute,
-	AuditLogPath:        "",
-	AuditLogMaxSize:     0,
-	AuditLogMaxAge:      0,
-	AuditLogMaxBackups:  0,
-	EnricherFiltersJson: "[]",
-}
+// defaultAuditFreq is how often the records of a process get emitted if
+// JsonEnricherOptions.AuditFreq is not set.
+const defaultAuditFreq = time.Minute
 
 func validate(opts JsonEnricherOptions) error {
 	if opts.AuditFreq < 0 {
@@ -131,29 +123,18 @@ func validate(opts JsonEnricherOptions) error {
 }
 
 func NewJsonEnricherArgs(logger logr.Logger, opts *JsonEnricherOptions) (*JsonEnricher, error) {
-	actualOpts := jsonEnricherDefaultOptions
+	var actualOpts JsonEnricherOptions
 
 	if opts != nil {
 		if err := validate(*opts); err != nil {
 			return nil, err
 		}
 
-		if opts.AuditFreq != 0 {
-			// If AuditFreq is set to zero default to 60 seconds
-			actualOpts.AuditFreq = opts.AuditFreq
-		}
+		actualOpts = *opts
+	}
 
-		if opts.AuditLogPath != "" {
-			actualOpts.AuditLogPath = opts.AuditLogPath
-		}
-
-		actualOpts.AuditLogMaxSize = opts.AuditLogMaxSize
-		actualOpts.AuditLogMaxBackups = opts.AuditLogMaxBackups
-		actualOpts.AuditLogMaxAge = opts.AuditLogMaxAge
-
-		if opts.EnricherFiltersJson != "" {
-			actualOpts.EnricherFiltersJson = opts.EnricherFiltersJson
-		}
+	if actualOpts.AuditFreq == 0 {
+		actualOpts.AuditFreq = defaultAuditFreq
 	}
 
 	if actualOpts.AuditLogPath != "" && actualOpts.AuditLogMaxBackups == 0 &&
@@ -191,8 +172,8 @@ func NewJsonEnricherArgs(logger logr.Logger, opts *JsonEnricherOptions) (*JsonEn
 		),
 		enricherFilters: enricherFilters,
 		// Read once, like the rest of the configuration.
-		nodeName:     os.Getenv(config.NodeNameEnvKey),
-		logFilePaths: common.LogFilePaths,
+		nodeName: os.Getenv(config.NodeNameEnvKey),
+		source:   auditsource.NewAuditdSource(logger),
 	}
 
 	w, err := getWriter(actualOpts)
@@ -220,7 +201,7 @@ func getWriter(opts JsonEnricherOptions) (io.Writer, error) {
 		MaxSize:    opts.AuditLogMaxSize,
 		MaxAge:     opts.AuditLogMaxAge,
 		MaxBackups: opts.AuditLogMaxBackups,
-		Compress:   false, // Future enhancement if required
+		Compress:   false,
 	}, nil
 }
 
@@ -281,24 +262,9 @@ func (e *JsonEnricher) run(ctx context.Context) error {
 	go e.processCache.Start()
 	defer e.processCache.Stop()
 
-	// Use auditd logs as main source or syslog as fallback.
-	filePaths := e.logFilePaths()
-	tailFiles := make([]*tailer.Tailer, 0, 2)
-
-	for _, filePath := range filePaths[:min(len(filePaths), cap(tailFiles))] {
-		// If the file does not exist, then the tailer waits for it to appear.
-		tailFile, err := e.TailFile(filePath, tailer.Config{})
-		if err != nil {
-			for _, started := range tailFiles {
-				e.StopTail(started)
-			}
-
-			return fmt.Errorf("tailing file: %w", err)
-		}
-
-		e.logger.Info("Reading from file", "path", filePath)
-
-		tailFiles = append(tailFiles, tailFile)
+	log, err := e.StartTail(e.source)
+	if err != nil {
+		return fmt.Errorf("tail audit log: %w", err)
 	}
 
 	bpfProcCache := bpfrecorder.NewBpfProcessCache(e.logger)
@@ -316,66 +282,37 @@ func (e *JsonEnricher) run(ctx context.Context) error {
 		// Emit what the processes did since their buckets were last
 		// flushed: deleting the buckets runs the eviction callbacks, and
 		// unsubscribing waits for them before the writer gets closed.
-		for _, tailFile := range tailFiles {
-			e.StopTail(tailFile)
-		}
-
+		e.source.Stop()
 		e.logLinesCache.DeleteAll()
 		unsubscribe()
 		e.closeLogWriter()
 	}()
 
-	// The janitor of the cache emits the buckets once they expire. A nil
-	// channel of lines never receives.
-	lines := make([]<-chan string, 2)
-	for i, tailFile := range tailFiles {
-		lines[i] = e.Lines(tailFile)
-	}
-
+	// The janitor of the cache emits the buckets once they expire.
 	for {
-		var (
-			line  string
-			ok    bool
-			ended *tailer.Tailer
-		)
-
 		select {
 		case <-ctx.Done():
 			e.logger.Info("Stopping audit JSON logging", "reason", ctx.Err().Error())
 
 			return nil
-		case line, ok = <-lines[0]:
-			ended = tailFiles[0]
-		case line, ok = <-lines[1]:
-			ended = tailFiles[1]
-		}
+		case auditLine, ok := <-log:
+			if !ok {
+				err := e.TailErr(e.source)
+				if err == nil {
+					err = errTailEnded
+				}
 
-		if !ok {
-			err := e.Reason(ended)
-			if err == nil {
-				err = errTailEnded
+				return fmt.Errorf("enricher failed: %w", err)
 			}
 
-			return fmt.Errorf("enricher failed: %w", err)
+			e.processAuditLine(auditLine)
 		}
-
-		e.processLine(line)
 	}
 }
 
-// processLine adds a seccomp audit line to the log bucket of its process.
-func (e *JsonEnricher) processLine(line string) {
-	e.logger.V(config.VerboseLevel).Info("Got line", "line", line)
-
-	auditLine, err := auditsource.ExtractAuditLine(line)
-	if err != nil {
-		e.logger.V(config.VerboseLevel).Info("Not an audit line")
-
-		return
-	}
-
-	e.logger.V(config.VerboseLevel).Info("AuditLine parsed", "line", line)
-
+// processAuditLine adds a seccomp audit line to the log bucket of its
+// process.
+func (e *JsonEnricher) processAuditLine(auditLine *types.AuditLine) {
 	if auditLine.AuditType != types.AuditTypeSeccomp {
 		e.logger.V(config.VerboseLevel).Info("Only seccomp supported")
 
@@ -459,11 +396,19 @@ func (e *JsonEnricher) lockedLogBucket(
 		case logBucket.Emitted:
 			// Emitted in the meantime, the line goes into a new one.
 			logBucket.Mu.Unlock()
-		case logBucket.ProcessInfo != nil && logBucket.ProcessInfo.Executable != auditLine.Executable:
+		case logBucket.ProcessInfo != nil &&
+			(logBucket.ProcessInfo.Executable != auditLine.Executable ||
+				!sameID(logBucket.ProcessInfo.Uid, auditLine.Uid) ||
+				!sameID(logBucket.ProcessInfo.Gid, auditLine.Gid)):
 			// Another executable runs with the PID now: the process
-			// exec'd or the PID got reused. The bucket of the previous one
+			// exec'd or the PID got reused. A process which changed its
+			// user or group without an exec, like a daemon which drops
+			// root, runs as another user now. The bucket of the previous one
 			// is emitted by the eviction of the deletion, the line starts a
-			// new one.
+			// new one. The buckets are per PID, so the threads of a process
+			// which run as different users, like the ones of a file server
+			// which switches users per request, get a record each time the
+			// user of the logging thread changes.
 			logBucket.Mu.Unlock()
 			e.logLinesCache.Delete(auditLine.ProcessID)
 		default:
@@ -480,6 +425,12 @@ func (e *JsonEnricher) lockedLogBucket(
 	logBucket.Mu.Lock()
 
 	return logBucket, false
+}
+
+// sameID returns false if both IDs are known and differ. A line without the
+// ID tells nothing about it.
+func sameID(bucket, line *uint32) bool {
+	return bucket == nil || line == nil || *bucket == *line
 }
 
 // processEbpf fills in what the process file system did not tell about the
@@ -604,7 +555,7 @@ func (e *JsonEnricher) fetchProcessInfo(
 func (e *JsonEnricher) dispatchSeccompLine(
 	logBucket *types.LogBucket, nodeName string,
 ) {
-	// processLine fills in the process info of every bucket before it gets
+	// processAuditLine fills in the process info of every bucket before it gets
 	// cached, a bucket without one is not emitted in any case.
 	if logBucket.ProcessInfo == nil {
 		e.logger.V(config.VerboseLevel).Info("process info not found")
@@ -662,8 +613,7 @@ func (e *JsonEnricher) dispatchSeccompLine(
 		return
 	}
 
-	// As close as possible to k8s server side audit json
-	// In future map this to a object and produce JSON using marshal/unmarshal functions
+	// As close as possible to the audit JSON of the Kubernetes API server.
 	auditMap := map[string]any{
 		"version":    "spo/v1_alpha",
 		"auditID":    uuid.NewV4().String(),

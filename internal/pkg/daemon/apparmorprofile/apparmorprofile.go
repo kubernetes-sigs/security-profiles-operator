@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -86,12 +85,10 @@ type Reconciler struct {
 	// for using the deprecated ptrace rules in their paths.
 	ptraceWarned common.Reports[types.UID]
 
-	// traversalWarned holds the generation of the profiles which were
-	// already reported for file system paths with a directory traversal.
-	traversalWarned common.Reports[int64]
-	// overlapWarned holds the generation of the profiles which were
-	// reported for overlapping deny rules.
-	overlapWarned common.Reports[int64]
+	// policyWarned holds the generation of the profiles which were checked
+	// for file system paths with a directory traversal and for overlapping
+	// deny rules already, see warnPolicyProblems.
+	policyWarned common.Reports[int64]
 
 	// unsupported remembers the profiles which got reported for a node
 	// without AppArmor.
@@ -100,16 +97,10 @@ type Reconciler struct {
 	// rejected holds the reported rejection of the profiles which cannot be
 	// loaded, like the ones which conflict with a profile of the host or of
 	// a container runtime.
-	rejected common.Reports[rejection]
+	rejected common.Reports[common.Rejection]
 
 	// writtenStates keeps the node status states this node wrote.
 	writtenStates nodestatus.WrittenStates
-}
-
-// rejection is a conflict of a profile which got reported.
-type rejection struct {
-	uid types.UID
-	msg string
 }
 
 // forgetProfile forgets what got reported about a profile which is gone or
@@ -117,8 +108,7 @@ type rejection struct {
 // again.
 func (r *Reconciler) forgetProfile(key types.NamespacedName) {
 	r.ptraceWarned.Forget(key)
-	r.traversalWarned.Forget(key)
-	r.overlapWarned.Forget(key)
+	r.policyWarned.Forget(key)
 	r.rejected.Forget(key)
 }
 
@@ -141,50 +131,34 @@ func (r *Reconciler) warnDeprecatedPtraceRules(
 	l.Info(crd2armor.DeprecatedPtraceRulesMessage, "profile", sp.GetName())
 }
 
-// warnTraversalPaths logs once per profile generation the file system paths
-// with a directory traversal. They stay in the policy like before, the rest
-// of the profile is enforced, but their rules never match anything.
-func (r *Reconciler) warnTraversalPaths(
+// warnPolicyProblems logs once per profile generation the file system paths
+// with a directory traversal, which stay in the policy like before but whose
+// rules never match anything, and the deny rules which overlap with rules
+// allowing the same files, which then never allow what they were meant for.
+// Checking the paths takes a while for a large profile, so a generation gets
+// checked once.
+func (r *Reconciler) warnPolicyProblems(
 	sp *apparmorprofileapi.AppArmorProfile,
 	l logr.Logger,
 ) {
-	paths := crd2armor.TraversalPaths(&sp.Spec.Abstract)
-	if len(paths) == 0 {
+	if !r.policyWarned.ShouldReport(client.ObjectKeyFromObject(sp), sp.GetGeneration()) {
 		return
 	}
 
-	if !r.traversalWarned.ShouldReport(client.ObjectKeyFromObject(sp), sp.GetGeneration()) {
-		return
-	}
-
-	l.Info("WARNING: "+crd2armor.TraversalPathsMessage, "profile", sp.GetName(), "paths", paths)
-}
-
-// warnOverlappingDenyRules logs once per profile generation the deny rules
-// which overlap with rules allowing the same files, which then never allow
-// what they were meant for.
-func (r *Reconciler) warnOverlappingDenyRules(
-	sp *apparmorprofileapi.AppArmorProfile,
-	l logr.Logger,
-) {
-	// Checking the paths takes a while for a large profile, so a generation
-	// gets checked once.
-	if !r.overlapWarned.ShouldReport(client.ObjectKeyFromObject(sp), sp.GetGeneration()) {
-		return
+	if paths := crd2armor.TraversalPaths(&sp.Spec.Abstract); len(paths) > 0 {
+		l.Info("WARNING: "+crd2armor.TraversalPathsMessage, "profile", sp.GetName(), "paths", paths)
 	}
 
 	overlaps := crd2armor.OverlappingDenyRules(sp.Spec.Mode, &sp.Spec.Abstract)
-	if len(overlaps) == 0 {
-		return
+	if len(overlaps) > 0 {
+		l.Info(
+			"WARNING: "+crd2armor.OverlappingDenyMessage,
+			"profile",
+			sp.GetName(),
+			"overlaps",
+			overlaps,
+		)
 	}
-
-	l.Info(
-		"WARNING: "+crd2armor.OverlappingDenyMessage,
-		"profile",
-		sp.GetName(),
-		"overlaps",
-		overlaps,
-	)
 }
 
 // reportError increments the error metric of the profile for reason and
@@ -364,21 +338,18 @@ func (r *Reconciler) rejectProfile(
 ) (reconcile.Result, error) {
 	// The conflict is reported once, also if the profile failed for another
 	// reason before.
-	report := rejection{uid: sp.GetUID(), msg: rejectErr.Error()}
+	report := common.Rejection{UID: sp.GetUID(), Message: rejectErr.Error()}
 
 	if r.rejected.ShouldReport(client.ObjectKeyFromObject(sp), report) {
 		l.Error(rejectErr, "Not installing profile")
 		r.reportError(sp, reasonCannotLoadProfile, util.EventActionInstall, rejectErr)
 	}
 
-	if err := nodeStatus.SetNodeStatusWithMessage(
-		ctx,
-		secprofnodestatusapi.ProfileStateError,
-		rejectErr.Error(),
+	if err := r.errorReporter(sp.GetName()).SetNodeStatus(
+		ctx, nodeStatus, sp, common.ReasonCannotUpdateStatus,
+		secprofnodestatusapi.ProfileStateError, rejectErr.Error(),
 	); err != nil {
-		r.reportError(sp, common.ReasonCannotUpdateStatus, util.EventActionUpdate, err)
-
-		return reconcile.Result{}, fmt.Errorf("setting node status to error: %w", err)
+		return reconcile.Result{}, err
 	}
 
 	// Only the host can resolve a conflict with one of its profiles or
@@ -427,8 +398,7 @@ func (r *Reconciler) installProfile(
 	}
 
 	r.warnDeprecatedPtraceRules(sp, l)
-	r.warnTraversalPaths(sp, l)
-	r.warnOverlappingDenyRules(sp, l)
+	r.warnPolicyProblems(sp, l)
 
 	// The profiles of the operator carry the ownership marker, so only the
 	// name tells that they are not the ones of this profile.
@@ -485,14 +455,11 @@ func (r *Reconciler) failInstallation(
 		}
 	}
 
-	if err := nodeStatus.SetNodeStatusWithMessage(
-		ctx,
-		secprofnodestatusapi.ProfileStateError,
-		installErr.Error(),
+	if err := r.errorReporter(sp.GetName()).SetNodeStatus(
+		ctx, nodeStatus, sp, common.ReasonCannotUpdateStatus,
+		secprofnodestatusapi.ProfileStateError, installErr.Error(),
 	); err != nil {
-		r.reportError(sp, common.ReasonCannotUpdateStatus, util.EventActionUpdate, err)
-
-		return fmt.Errorf("setting node status to error: %w", err)
+		return err
 	}
 
 	return fmt.Errorf("cannot load profile into node: %w", installErr)
@@ -502,13 +469,10 @@ func (r *Reconciler) failInstallation(
 // event on the profile.
 func (r *Reconciler) reportLoaded(sp *apparmorprofileapi.AppArmorProfile) {
 	r.metrics.IncAppArmorProfileUpdate()
-	r.record.Eventf(
+	common.RecordInstalled(
+		r.record,
 		sp,
-		nil,
-		corev1.EventTypeNormal,
 		reasonLoadedAppArmorProfile,
-		util.EventActionInstall,
-		"%s",
 		"Successfully loaded profile into node "+r.nodeName,
 	)
 }

@@ -59,12 +59,7 @@ func rawSelinuxProfileControllerBuild(b *ctrl.Builder, r *ReconcileSelinux) erro
 			// The resyncs reinstall a policy which got removed from the
 			// node. A label change reconciles a profile which stopped
 			// being partial.
-			predicate.Or(
-				predicate.GenerationChangedPredicate{},
-				predicate.LabelChangedPredicate{},
-				common.InUseReleasedPredicate,
-				common.ResyncPredicate,
-			),
+			predicate.Or(common.ProfileChangedPredicate, common.ResyncPredicate),
 		)).
 		// A SelinuxProfile of the same name has the same policy name, so its
 		// creation or removal changes which of them owns the policy.
@@ -79,8 +74,7 @@ func rawSelinuxProfileControllerBuild(b *ctrl.Builder, r *ReconcileSelinux) erro
 var _ SelinuxObjectHandler = &rawSelinuxProfileHandler{}
 
 type rawSelinuxProfileHandler struct {
-	rsp            *selinuxprofileapi.RawSelinuxProfile
-	policyTemplate *template.Template
+	rsp *selinuxprofileapi.RawSelinuxProfile
 }
 
 func (sph *rawSelinuxProfileHandler) Init(
@@ -103,11 +97,8 @@ func (sph *rawSelinuxProfileHandler) Validate(_ context.Context) error {
 	return sph.rsp.ValidatePolicy()
 }
 
+// GetCILPolicy wraps the policy into the block of the policy name.
 func (sph *rawSelinuxProfileHandler) GetCILPolicy() (string, error) {
-	return sph.wrapPolicy()
-}
-
-func (sph *rawSelinuxProfileHandler) wrapPolicy() (string, error) {
 	// Indent the policy into the block.
 	parsedpolicy := strings.ReplaceAll(strings.TrimSpace(sph.rsp.Spec.Policy), "\n", "\n    ")
 	data := struct {
@@ -120,7 +111,7 @@ func (sph *rawSelinuxProfileHandler) wrapPolicy() (string, error) {
 
 	var result bytes.Buffer
 
-	if err := sph.policyTemplate.Execute(&result, data); err != nil {
+	if err := profileWrapperTemplate.Execute(&result, data); err != nil {
 		return "", fmt.Errorf("couldn't render policy: %w", err)
 	}
 
@@ -133,10 +124,7 @@ func newRawSelinuxProfileHandler(
 	key types.NamespacedName,
 	_ string,
 ) (SelinuxObjectHandler, error) {
-	oh := &rawSelinuxProfileHandler{
-		rsp:            &selinuxprofileapi.RawSelinuxProfile{},
-		policyTemplate: profileWrapperTemplate,
-	}
+	oh := &rawSelinuxProfileHandler{rsp: &selinuxprofileapi.RawSelinuxProfile{}}
 	err := oh.Init(ctx, cli, key)
 
 	return oh, err

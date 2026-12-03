@@ -75,12 +75,7 @@ func selinuxProfileControllerBuild(b *ctrl.Builder, r *ReconcileSelinux) error {
 			// The resyncs reinstall a policy which got removed from the
 			// node. A label change reconciles a profile which stopped
 			// being partial.
-			predicate.Or(
-				predicate.GenerationChangedPredicate{},
-				predicate.LabelChangedPredicate{},
-				common.InUseReleasedPredicate,
-				common.ResyncPredicate,
-			),
+			predicate.Or(common.ProfileChangedPredicate, common.ResyncPredicate),
 		)).
 		// A RawSelinuxProfile of the same name has the same policy name, so
 		// its creation or removal changes which of them owns the policy.
@@ -158,11 +153,10 @@ func (sph *selinuxProfileHandler) Init(
 	cli client.Client,
 	key types.NamespacedName,
 ) error {
-	// init cli if not set already
 	if sph.cli == nil {
 		sph.cli = cli
 	}
-	// initiate the SelinuxProfile object
+
 	if err := sph.cli.Get(ctx, key, sph.sp); err != nil {
 		return fmt.Errorf("getting selinux profile: %w", err)
 	}
@@ -426,9 +420,8 @@ func (sph *selinuxProfileHandler) handleInheritSystemPolicy(
 	)
 }
 
+// GetCILPolicy translates the profile, which Init read, into CIL.
 func (sph *selinuxProfileHandler) GetCILPolicy() (string, error) {
-	// Note that this assumes that the client and the object
-	// have been initialized already.
 	return translator.Object2CIL(sph.systemInherits, sph.objInherits, sph.sp, sph.translatorOpts)
 }
 

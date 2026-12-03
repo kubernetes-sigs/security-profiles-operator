@@ -38,7 +38,6 @@ import (
 
 	api "sigs.k8s.io/security-profiles-operator/api/grpc/metrics"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/auditsource"
-	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/tailer"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/types"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/metrics"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/podindex"
@@ -73,10 +72,6 @@ type impl interface {
 	Close(*grpc.ClientConn) error
 	StartTail(src auditsource.AuditLineSource) (chan *types.AuditLine, error)
 	TailErr(src auditsource.AuditLineSource) error
-	TailFile(filename string, config tailer.Config) (*tailer.Tailer, error)
-	Lines(tailFile *tailer.Tailer) <-chan string
-	Reason(tailFile *tailer.Tailer) error
-	StopTail(tailFile *tailer.Tailer)
 	// ContainerIDForPID returns the container ID of the process with the PID
 	// and when it started, relative to the boot.
 	ContainerIDForPID(
@@ -113,24 +108,6 @@ func (d *defaultImpl) StartTail(src auditsource.AuditLineSource) (chan *types.Au
 
 func (d *defaultImpl) TailErr(src auditsource.AuditLineSource) error {
 	return src.TailErr()
-}
-
-func (d *defaultImpl) TailFile(
-	filename string, config tailer.Config,
-) (*tailer.Tailer, error) {
-	return tailer.Follow(filename, config)
-}
-
-func (d *defaultImpl) Lines(tailFile *tailer.Tailer) <-chan string {
-	return tailFile.Lines()
-}
-
-func (d *defaultImpl) Reason(tailFile *tailer.Tailer) error {
-	return tailFile.Err()
-}
-
-func (d *defaultImpl) StopTail(tailFile *tailer.Tailer) {
-	tailFile.Stop()
 }
 
 func (d *defaultImpl) ProcessStartTime(pid int) (time.Duration, error) {

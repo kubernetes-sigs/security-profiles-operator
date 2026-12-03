@@ -108,15 +108,13 @@ BUILD_DIR := build
 APPARMOR_ENABLED ?= 1
 BPF_ENABLED ?= 1
 
-# Booting a test VM takes under 7 minutes, so anything beyond this is a hang
-# rather than a slow host. GNU coreutils' timeout is called gtimeout on macOS,
-# and where neither exists the boot just stays unbounded as it was before.
-VAGRANT_UP_TIMEOUT ?= 20m
-TIMEOUT_CMD := $(shell command -v timeout || command -v gtimeout)
-ifneq ($(TIMEOUT_CMD),)
-VAGRANT_UP_LIMIT := $(TIMEOUT_CMD) -k 1m $(VAGRANT_UP_TIMEOUT)
-VAGRANT_DESTROY_LIMIT := $(TIMEOUT_CMD) -k 30s 5m
-endif
+# The time limits of booting a test VM, including the download of its box
+# except the Fedora one, which hack/ci/add-fedora-box.sh downloads first with
+# a limit of its own, and of provisioning it, see hack/ci/vagrant-up.sh. Booting takes 1 to 3
+# minutes and provisioning under 7, so anything beyond these is a hang rather
+# than a slow host.
+VAGRANT_BOOT_TIMEOUT ?= 8m
+VAGRANT_PROVISION_TIMEOUT ?= 15m
 # VAGRANT_BUILD_IMAGE=false boots the test VMs without building image.tar
 # first when it is missing. CI loads the image of its image job into the
 # running VM instead, see hack/ci/load-vm-image.sh.
@@ -494,19 +492,14 @@ define vagrant-up
 		$(CONTAINER_RUNTIME) save -o image.tar $(IMAGE); \
 	fi
 	ln -sf hack/ci/Vagrantfile-$(1) Vagrantfile
-	# A half provisioned VM cannot be resumed by another `vagrant up`, so retry
-	# from a clean one in case a temporarily unavailable remote resource (like
-	# the VM image or a package mirror) broke the boot. The timeouts are what
-	# make that retry reachable: VirtualBox does hang while starting a VM, and
-	# a `vagrant up` that never returns just burns the whole CI job.
-	$(VAGRANT_UP_LIMIT) vagrant up || { \
-		$(VAGRANT_DESTROY_LIMIT) vagrant destroy -f || true; \
-		$(VAGRANT_UP_LIMIT) vagrant up; \
-	}
+	VAGRANT_BOOT_TIMEOUT=$(VAGRANT_BOOT_TIMEOUT) \
+		VAGRANT_PROVISION_TIMEOUT=$(VAGRANT_PROVISION_TIMEOUT) \
+		hack/ci/vagrant-up.sh
 endef
 
 .PHONY: vagrant-up-fedora
 vagrant-up-fedora: ## Boot the Vagrant Fedora based test VM
+	hack/ci/add-fedora-box.sh
 	$(call vagrant-up,fedora,build)
 
 .PHONY: vagrant-up-debian

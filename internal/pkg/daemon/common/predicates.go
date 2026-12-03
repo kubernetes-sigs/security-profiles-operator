@@ -33,6 +33,27 @@ var ResyncPredicate = predicate.Funcs{
 	},
 }
 
+// ProfileChangedPredicate passes the changes of a profile which the node has
+// to act on. Use it with builder.WithPredicates on the watch of the profile
+// itself. Without it every node reconciles every profile on each write of its
+// status by the manager, of annotations and of the finalizers of the other
+// nodes. Nothing the node acts on is lost:
+//   - The API server bumps the generation when it sets the deletion
+//     timestamp, so a deletion passes.
+//   - Creation and removal always pass, which covers the initial list after a
+//     restart of the daemon.
+//   - A partial profile being merged, and the status label added by the
+//     node status client, are label changes.
+//   - A disabled or deleted profile which pods still use waits for the
+//     removal of the in-use finalizer, see InUseReleasedPredicate.
+//     Everything else which waits for a change of the metadata requeues
+//     itself after a delay.
+var ProfileChangedPredicate = predicate.Or(
+	predicate.GenerationChangedPredicate{},
+	predicate.LabelChangedPredicate{},
+	InUseReleasedPredicate,
+)
+
 // InUseReleasedPredicate passes the update which removes the in-use finalizer
 // from a profile, so that a node removes a deleted or disabled profile as soon
 // as the last pod using it went away. Removing a finalizer changes neither the

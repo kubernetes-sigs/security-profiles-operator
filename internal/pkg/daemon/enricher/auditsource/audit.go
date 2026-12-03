@@ -216,6 +216,20 @@ func (f auditFields) get(key string) (string, bool) {
 	return "", false
 }
 
+// getFollowed is get for a field which another field follows. A record which
+// got truncated, like by the limit of printk on the length of a kernel log
+// line, may end within the value of its last field, which is not complete
+// then: syscall=257 cut to syscall=25 still parses.
+func (f auditFields) getFollowed(key string) (string, bool) {
+	for i := range f {
+		if f[i].key == key {
+			return f[i].value, i < len(f)-1
+		}
+	}
+
+	return "", false
+}
+
 // parseAuditFields tokenizes the key=value pairs of an audit record. Tokens
 // without a `=` are skipped.
 func parseAuditFields(record string) auditFields {
@@ -365,7 +379,8 @@ func selinuxDenied(prefix string) bool {
 
 func extractSeccompLine(fields auditFields) *types.AuditLine {
 	pid, okPid := fields.get("pid")
-	syscall, okSyscall := fields.get("syscall")
+	// The kernel logs compat, ip and code after the syscall.
+	syscall, okSyscall := fields.getFollowed("syscall")
 
 	if !okPid || !okSyscall {
 		return nil

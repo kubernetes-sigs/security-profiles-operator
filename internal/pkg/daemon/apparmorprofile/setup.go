@@ -68,10 +68,7 @@ func (r *Reconciler) Setup(
 		// unchanged profile which is still loaded neither writes its file
 		// nor runs apparmor_parser.
 		For(&apparmorprofileapi.AppArmorProfile{}, builder.WithPredicates(predicate.Or(
-			predicate.GenerationChangedPredicate{},
-			predicate.LabelChangedPredicate{},
-			common.InUseReleasedPredicate,
-			common.ResyncPredicate,
+			common.ProfileChangedPredicate, common.ResyncPredicate,
 		))).
 		Complete(r)
 }

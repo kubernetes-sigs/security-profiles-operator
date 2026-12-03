@@ -106,8 +106,9 @@ type recordedData struct {
 	// recorder then sees "no syscalls" and writes no profile at all. It holds
 	// up to maxCacheItems profiles, a new profile is refused while it is full
 	// instead of evicting the recording of another one, see record. The
-	// recordings of pods which left the node get dropped, see sweep.
-	data *ttlcache.Cache[string, *recording]
+	// recordings of pods which left the node get dropped, see sweep. Guarded
+	// by mu.
+	data map[string]*recording
 	// goneSince holds since when the pods with recorded data are not on the
 	// node any more, see sweep. Guarded by mu.
 	goneSince map[string]time.Time
@@ -158,9 +159,7 @@ func (r *recording) containersOf(podUID string) sets.Set[string] {
 
 func newRecordedData() *recordedData {
 	return &recordedData{
-		data: ttlcache.New(
-			ttlcache.WithTTL[string, *recording](ttlcache.NoTTL),
-		),
+		data:      map[string]*recording{},
 		goneSince: map[string]time.Time{},
 		refused: ttlcache.New(
 			ttlcache.WithTTL[string, struct{}](uncollectedRecordingTimeout),
@@ -255,8 +254,9 @@ func (r *recordedData) recordLocked(
 		return stillRefused
 	}
 
-	if r.data.Get(profile) == nil {
-		if r.data.Len() >= int(maxCacheItems) {
+	rec, ok := r.data[profile]
+	if !ok {
+		if len(r.data) >= int(maxCacheItems) {
 			r.refused.Set(profilePodKey(profile, podUID), struct{}{}, ttlcache.DefaultTTL)
 
 			return cacheFull
@@ -273,16 +273,13 @@ func (r *recordedData) recordLocked(
 
 			return podLimited
 		}
-	}
 
-	item, _ := r.data.GetOrSetFunc(profile, func() *recording {
-		return &recording{
+		rec = &recording{
 			containers: map[string]sets.Set[string]{},
 			pods:       map[string]string{},
 		}
-	})
-
-	rec := item.Value()
+		r.data[profile] = rec
+	}
 
 	containerItems, ok := rec.containers[containerID]
 	if !ok {
@@ -301,8 +298,8 @@ func (r *recordedData) recordLocked(
 func (r *recordedData) profilesOfPodLocked(podUID string) int {
 	count := 0
 
-	for _, item := range r.data.Items() {
-		for _, uid := range item.Value().pods {
+	for _, rec := range r.data {
+		for _, uid := range rec.pods {
 			if uid == podUID {
 				count++
 
@@ -325,12 +322,11 @@ func (r *recordedData) get(profile, podUID string, collect bool) (items []string
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	item := r.data.Get(profile)
-	if item == nil {
+	rec, ok := r.data[profile]
+	if !ok {
 		return nil, false
 	}
 
-	rec := item.Value()
 	containers := rec.containersOf(podUID)
 
 	if containers.Len() == 0 {
@@ -379,12 +375,10 @@ func (r *recordedData) reset(profile, podUID string) {
 		}
 	}
 
-	item := r.data.Get(profile)
-	if item == nil {
+	rec, ok := r.data[profile]
+	if !ok {
 		return
 	}
-
-	rec := item.Value()
 
 	drop, ok := rec.collecting[podUID]
 	if !ok {
@@ -403,7 +397,7 @@ func (r *recordedData) reset(profile, podUID string) {
 	// A container which started with the same profile while it got
 	// collected keeps its recording.
 	if len(rec.containers) == 0 {
-		r.data.Delete(profile)
+		delete(r.data, profile)
 	}
 }
 
@@ -431,9 +425,7 @@ func (r *recordedData) sweep(present func(podUID string) bool, now time.Time) []
 	gone := map[string]time.Time{}
 	dropped := []string{}
 
-	for profile, item := range r.data.Items() {
-		rec := item.Value()
-
+	for profile, rec := range r.data {
 		for containerID, podUID := range rec.pods {
 			if present(podUID) {
 				continue
@@ -466,7 +458,7 @@ func (r *recordedData) sweep(present func(podUID string) bool, now time.Time) []
 		}
 
 		if len(rec.containers) == 0 {
-			r.data.Delete(profile)
+			delete(r.data, profile)
 
 			dropped = append(dropped, profile)
 		}
@@ -479,14 +471,12 @@ func (r *recordedData) sweep(present func(podUID string) bool, now time.Time) []
 
 // start expires the collected profiles until stop gets called.
 func (r *recordedData) start() {
-	go r.data.Start()
 	go r.collected.Start()
 	go r.refused.Start()
 	go r.limitedPods.Start()
 }
 
 func (r *recordedData) stop() {
-	r.data.Stop()
 	r.collected.Stop()
 	r.refused.Stop()
 	r.limitedPods.Stop()
@@ -495,12 +485,6 @@ func (r *recordedData) stop() {
 type LogEnricherOptions struct {
 	EnricherFiltersJson string
 	AuditSource         string
-}
-
-// logEnricherDefaultOptions are the options of New for the ones which are
-// not set. The audit source defaults to auditd.
-var logEnricherDefaultOptions = LogEnricherOptions{
-	EnricherFiltersJson: "[]",
 }
 
 // Enricher is the main structure of this package.
@@ -545,12 +529,6 @@ type Enricher struct {
 	serveErr <-chan error
 }
 
-// warnOnce logs msg at the default level the first time it is called with
-// key, and at the verbose level afterwards, see onceWarner.
-func (e *Enricher) warnOnce(key, msg string, kv ...any) {
-	e.warned.warn(e.logger, key, msg, kv...)
-}
-
 // onceWarner logs a warning at the default level the first time it gets
 // logged for a key, and at the verbose level afterwards. The keys are never
 // forgotten, so they have to be bounded, for example by the architectures.
@@ -588,13 +566,11 @@ func archKey(arch string) string {
 
 // New returns a new Enricher instance.
 func New(logger logr.Logger, opts *LogEnricherOptions) (*Enricher, error) {
-	actualOpts := logEnricherDefaultOptions
-
-	if opts != nil && opts.EnricherFiltersJson != "" {
-		actualOpts.EnricherFiltersJson = opts.EnricherFiltersJson
+	if opts == nil {
+		opts = &LogEnricherOptions{}
 	}
 
-	enricherFilters, err := GetEnricherFilters(actualOpts.EnricherFiltersJson, logger)
+	enricherFilters, err := GetEnricherFilters(opts.EnricherFiltersJson, logger)
 	if err != nil {
 		return nil, fmt.Errorf("get enricher filters: %w", err)
 	}
@@ -603,7 +579,8 @@ func New(logger logr.Logger, opts *LogEnricherOptions) (*Enricher, error) {
 
 	var source auditsource.AuditLineSource
 
-	if opts != nil && strings.EqualFold(opts.AuditSource, string(spodapi.LogEnricherSourceBpf)) {
+	// The audit source defaults to auditd.
+	if strings.EqualFold(opts.AuditSource, string(spodapi.LogEnricherSourceBpf)) {
 		logger.Info("Using BPF-based audit source")
 
 		//nolint:staticcheck,nolintlint // platform-dependent
@@ -797,9 +774,7 @@ func (e *Enricher) processAuditLine(nodeName string, auditLine *types.AuditLine)
 	cID, err := e.lookup.containerIDForProcess(e.impl, auditLine.ProcessID, auditTime(auditLine))
 	if err != nil {
 		if info, ok := e.containerOfSelinuxContext(auditLine, err); ok {
-			if err := e.dispatchAuditLine(nodeName, auditLine, info); err != nil {
-				e.logger.Error(err, "dispatch audit line")
-			}
+			e.dispatch(nodeName, auditLine, info)
 
 			return
 		}
@@ -836,19 +811,15 @@ func (e *Enricher) processAuditLine(nodeName string, auditLine *types.AuditLine)
 		)
 
 		// The pod status may just not list the container yet.
-		if backlogErr := e.addToBacklog(cID, auditLine); backlogErr != nil {
-			e.logger.Error(backlogErr, "adding line to backlog")
-		}
+		e.addToBacklog(cID, auditLine)
 
 		return
 	}
 
-	// check if there's anything in the cache for this container
+	// The backlogged lines of the container go first.
 	e.dispatchBacklog(nodeName, info)
 
-	if err := e.dispatchAuditLine(nodeName, auditLine, info); err != nil {
-		e.logger.Error(err, "dispatch audit line")
-	}
+	e.dispatch(nodeName, auditLine, info)
 }
 
 // containerOfSelinuxContext returns the recorded container whose AVCs had the
@@ -935,13 +906,18 @@ func (e *Enricher) sweepRecordings() {
 	}
 }
 
-// logRefused tells that a profile does not get recorded because the
-// recordings of maxCacheItems other profiles are not collected yet, or its
-// pod has maxProfilesPerPod other ones, once per refusal, see
+// logRecorded logs the item of the cache which did not get recorded for the
+// profile. A profile which does not get recorded because the recordings of
+// maxCacheItems other profiles are not collected yet, or its pod has
+// maxProfilesPerPod other ones, is logged once per refusal, see
 // recordedData.record. Otherwise the recorder just reports "no syscalls
 // found" and writes no profile, with nothing explaining why.
-func (e *Enricher) logRefused(result recordResult, cache, profile string) {
+func (e *Enricher) logRecorded(result recordResult, cache, item, profile string) {
 	switch result {
+	case recorded:
+	case alreadyCollected:
+		e.logger.V(config.VerboseLevel).
+			Info("Dropping "+item+" of a collected profile", "profile", profile)
 	case cacheFull:
 		e.logger.Info(
 			"Not recording a profile because the cache is full: "+
@@ -954,7 +930,7 @@ func (e *Enricher) logRefused(result recordResult, cache, profile string) {
 				"they will not be recorded until the daemon collected them",
 			"cache", cache, "profile", profile, "limit", maxProfilesPerPod,
 		)
-	case recorded, alreadyCollected, stillRefused:
+	case stillRefused:
 		e.logger.V(config.VerboseLevel).Info(
 			"Not recording a refused profile", "cache", cache, "profile", profile,
 		)
@@ -1165,16 +1141,13 @@ func (b *auditBacklog) snapshot() (lines []*types.AuditLine, dropped uint64) {
 // addToBacklog keeps a line until the pod status lists its container. The
 // backlog is kept per container, so that a process reusing the PID in another
 // container never gets the lines of the previous one.
-func (e *Enricher) addToBacklog(containerID string, line *types.AuditLine) error {
+func (e *Enricher) addToBacklog(containerID string, line *types.AuditLine) {
 	var backlog *auditBacklog
 
+	// Only newAuditBacklog values get cached.
 	item := e.auditLineCache.Get(containerID)
 	if item != nil {
 		backlog = item.Value()
-		if backlog == nil {
-			// this should not happen, but let's be paranoid
-			return errors.New("nil backlog in cache")
-		}
 	} else {
 		// Get hides a backlog which expired but was not cleaned up yet, and
 		// Set would overwrite it without an eviction. Evicting the expired
@@ -1199,7 +1172,7 @@ func (e *Enricher) addToBacklog(containerID string, line *types.AuditLine) error
 				)
 			}
 
-			return nil
+			return
 		}
 
 		if dropped%auditBacklogMax == 1 {
@@ -1209,7 +1182,7 @@ func (e *Enricher) addToBacklog(containerID string, line *types.AuditLine) error
 			)
 		}
 
-		return nil
+		return
 	}
 
 	// A cached backlog got the line in place. Setting it again would restart
@@ -1217,8 +1190,6 @@ func (e *Enricher) addToBacklog(containerID string, line *types.AuditLine) error
 	if item == nil {
 		e.auditLineCache.Set(containerID, backlog, ttlcache.DefaultTTL)
 	}
-
-	return nil
 }
 
 // dispatchBacklog sends the backlogged lines of every process of the
@@ -1237,9 +1208,7 @@ func (e *Enricher) dispatchBacklog(nodeName string, info *types.ContainerInfo) {
 	lines, _ := item.Value().snapshot()
 
 	for _, auditLine := range lines {
-		if err := e.dispatchAuditLine(nodeName, auditLine, info); err != nil {
-			e.logger.Error(err, "dispatch audit line")
-		}
+		e.dispatch(nodeName, auditLine, info)
 	}
 }
 
@@ -1251,6 +1220,17 @@ func (e *Enricher) dispatchListedBacklogs(nodeName string) {
 		if info, err := e.lookup.containers.get(containerID); err == nil {
 			e.dispatchBacklog(nodeName, info)
 		}
+	}
+}
+
+// dispatch is dispatchAuditLine, which logs the line it cannot dispatch.
+func (e *Enricher) dispatch(
+	nodeName string,
+	auditLine *types.AuditLine,
+	info *types.ContainerInfo,
+) {
+	if err := e.dispatchAuditLine(nodeName, auditLine, info); err != nil {
+		e.logger.Error(err, "dispatch audit line")
 	}
 }
 
@@ -1271,6 +1251,29 @@ func (e *Enricher) dispatchAuditLine(
 	}
 
 	return nil
+}
+
+// emit logs the audit line with the key value pairs and sends its metric,
+// whose request fill completes, unless the filters drop the line.
+func (e *Enricher) emit(
+	kv []any, nodeName string, info *types.ContainerInfo, fill func(*apimetrics.AuditRequest),
+) {
+	if e.logLevelFor(kv) == types.EnricherLogLevelNone {
+		e.logger.V(config.VerboseLevel).Info("Skip logging", kv...)
+
+		return
+	}
+
+	e.logger.Info("audit", kv...)
+
+	req := &apimetrics.AuditRequest{
+		Node:      nodeName,
+		Namespace: info.Namespace,
+		Pod:       info.PodName,
+		Container: info.ContainerName,
+	}
+	fill(req)
+	e.sendMetric(req)
 }
 
 // logLevelFor resolves the configured filters for a log record given as logr
@@ -1314,23 +1317,12 @@ func (e *Enricher) dispatchSelinuxLine(
 		"tclass", auditLine.Tclass,
 	}
 
-	logLevel := e.logLevelFor(kv)
-	if logLevel == types.EnricherLogLevelNone {
-		e.logger.V(config.VerboseLevel).Info("Skip logging", kv...)
-	} else {
-		e.logger.Info("audit", kv...)
-
-		e.sendMetric(&apimetrics.AuditRequest{
-			Node:      nodeName,
-			Namespace: info.Namespace,
-			Pod:       info.PodName,
-			Container: info.ContainerName,
-			SelinuxReq: &apimetrics.AuditRequest_SelinuxAuditReq{
-				Scontext: auditLine.Scontext,
-				Tcontext: auditLine.Tcontext,
-			},
-		})
-	}
+	e.emit(kv, nodeName, info, func(req *apimetrics.AuditRequest) {
+		req.SelinuxReq = &apimetrics.AuditRequest_SelinuxAuditReq{
+			Scontext: auditLine.Scontext,
+			Tcontext: auditLine.Tcontext,
+		}
+	})
 
 	// Every pod which uses the context counts, see selinuxContexts.
 	if auditLine.Scontext != "" {
@@ -1392,28 +1384,16 @@ func (e *Enricher) recordSiblingAvcs(info *types.ContainerInfo, avcs []string) {
 			continue
 		}
 
-		e.logRecordedAvcs(
+		e.logRecorded(
 			e.avcs.recordSibling(profile, info.PodUID, "pod/"+info.PodUID+"/"+name, avcs...),
-			profile,
+			"avcs", "AVC", profile,
 		)
 	}
 }
 
 // recordAvcs records the AVCs for the profile, see recordedData.record.
 func (e *Enricher) recordAvcs(profile, podUID, containerID string, avcs []string) {
-	e.logRecordedAvcs(e.avcs.record(profile, podUID, containerID, avcs...), profile)
-}
-
-// logRecordedAvcs logs the AVCs which did not get recorded for the profile.
-func (e *Enricher) logRecordedAvcs(result recordResult, profile string) {
-	switch result {
-	case recorded:
-	case alreadyCollected:
-		e.logger.V(config.VerboseLevel).
-			Info("Dropping AVC of a collected profile", "profile", profile)
-	case cacheFull, stillRefused, podLimited:
-		e.logRefused(result, "avcs", profile)
-	}
+	e.logRecorded(e.avcs.record(profile, podUID, containerID, avcs...), "avcs", "AVC", profile)
 }
 
 func (e *Enricher) dispatchSeccompLine(
@@ -1423,7 +1403,8 @@ func (e *Enricher) dispatchSeccompLine(
 ) {
 	syscallName, err := syscallName(auditLine.SystemCallID, auditLine.Arch)
 	if err != nil {
-		e.warnOnce(
+		e.warned.warn(
+			e.logger,
 			unknownSyscallKey(auditLine.Arch),
 			"no syscall name found for ID",
 			"syscallID", auditLine.SystemCallID,
@@ -1451,29 +1432,17 @@ func (e *Enricher) dispatchSeccompLine(
 		kv = append(kv, "arch", auditLine.Arch)
 	}
 
-	logLevel := e.logLevelFor(kv)
-	if logLevel == types.EnricherLogLevelNone {
-		e.logger.V(config.VerboseLevel).Info("Skip logging", kv...)
-	} else {
-		e.logger.Info("audit", kv...)
-
-		e.sendMetric(&apimetrics.AuditRequest{
-			Node:      nodeName,
-			Namespace: info.Namespace,
-			Pod:       info.PodName,
-			Container: info.ContainerName,
-			SeccompReq: &apimetrics.AuditRequest_SeccompAuditReq{
-				Syscall: syscallName,
-			},
-		})
-	}
+	e.emit(kv, nodeName, info, func(req *apimetrics.AuditRequest) {
+		req.SeccompReq = &apimetrics.AuditRequest_SeccompAuditReq{Syscall: syscallName}
+	})
 
 	// A recorded profile only covers the native architecture, the syscall
 	// would not be allowed by adding its name.
 	if info.SeccompRecordProfile != "" && !isNativeArch(auditLine.Arch) {
 		// Keyed by the architecture only, the keys of the profiles would
 		// grow without bound on a long running node.
-		e.warnOnce(
+		e.warned.warn(
+			e.logger,
 			"arch/"+archKey(auditLine.Arch),
 			"Not recording syscalls of a non-native architecture",
 			"profile", info.SeccompRecordProfile,
@@ -1488,17 +1457,10 @@ func (e *Enricher) dispatchSeccompLine(
 		return
 	}
 
-	switch result := e.syscalls.record(
-		info.SeccompRecordProfile, info.PodUID, info.ContainerID, syscallName,
-	); result {
-	case recorded:
-	case alreadyCollected:
-		e.logger.V(config.VerboseLevel).Info(
-			"Dropping syscall of a collected profile", "profile", info.SeccompRecordProfile,
-		)
-	case cacheFull, stillRefused, podLimited:
-		e.logRefused(result, "syscalls", info.SeccompRecordProfile)
-	}
+	e.logRecorded(
+		e.syscalls.record(info.SeccompRecordProfile, info.PodUID, info.ContainerID, syscallName),
+		"syscalls", "syscall", info.SeccompRecordProfile,
+	)
 }
 
 func (e *Enricher) dispatchApparmorLine(
@@ -1525,24 +1487,11 @@ func (e *Enricher) dispatchApparmorLine(
 		kv = append(kv, "extra_info", auditLine.ExtraInfo)
 	}
 
-	logLevel := e.logLevelFor(kv)
-	if logLevel == types.EnricherLogLevelNone {
-		e.logger.V(config.VerboseLevel).Info("Skip logging", kv...)
-
-		return
-	}
-
-	e.logger.Info("audit", kv...)
-
-	e.sendMetric(&apimetrics.AuditRequest{
-		Node:      nodeName,
-		Namespace: info.Namespace,
-		Pod:       info.PodName,
-		Container: info.ContainerName,
-		ApparmorReq: &apimetrics.AuditRequest_ApparmorAuditReq{
+	e.emit(kv, nodeName, info, func(req *apimetrics.AuditRequest) {
+		req.ApparmorReq = &apimetrics.AuditRequest_ApparmorAuditReq{
 			Profile:   auditLine.Profile,
 			Operation: auditLine.Operation,
 			Apparmor:  auditLine.Apparmor,
-		},
+		}
 	})
 }
