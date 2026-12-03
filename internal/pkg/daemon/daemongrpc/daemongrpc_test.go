@@ -25,10 +25,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
 	apienricher "sigs.k8s.io/security-profiles-operator/api/grpc/enricher"
+	apimetrics "sigs.k8s.io/security-profiles-operator/api/grpc/metrics"
 )
 
 // largeSyscalls is above the default limit of 4 MiB of the clients.
@@ -84,5 +86,85 @@ func TestServe(t *testing.T) {
 	case err := <-Serve(func() error { return grpc.ErrServerStopped }):
 		t.Fatalf("unexpected error %v", err)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// openStreamServer keeps the audit streams open until their clients close
+// them.
+type openStreamServer struct {
+	apimetrics.UnimplementedMetricsServer
+}
+
+func (openStreamServer) AuditInc(stream apimetrics.Metrics_AuditIncServer) error {
+	for {
+		if _, err := stream.Recv(); err != nil {
+			return nil //nolint:nilerr // the client closed the stream
+		}
+	}
+}
+
+// TestStopWithOpenStream asserts that a stream, which a client
+// keeps open, does not keep the server from stopping.
+func TestStopWithOpenStream(t *testing.T) {
+	t.Parallel()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	server := grpc.NewServer()
+	apimetrics.RegisterMetricsServer(server, openStreamServer{})
+
+	serveErr := make(chan error, 1)
+
+	go func() { serveErr <- server.Serve(listener) }()
+
+	conn, err := grpc.NewClient(listener.Addr().String(), DialOptions()...)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+
+	stream, err := apimetrics.NewMetricsClient(conn).AuditInc(t.Context())
+	require.NoError(t, err)
+
+	// The server only knows about the stream once a request arrived.
+	require.NoError(t, stream.Send(&apimetrics.AuditRequest{Node: "node"}))
+
+	stopped := make(chan struct{})
+
+	go func() {
+		Stop(server, 10*time.Millisecond, logr.Discard())
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the server did not stop")
+	}
+
+	require.NoError(t, <-serveErr)
+}
+
+// TestStopGracefully asserts that a server without streams stops
+// without waiting for the timeout.
+func TestStopGracefully(t *testing.T) {
+	t.Parallel()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	server := grpc.NewServer()
+	serveErr := make(chan error, 1)
+
+	go func() { serveErr <- server.Serve(listener) }()
+
+	start := time.Now()
+
+	Stop(server, time.Hour, logr.Discard())
+	require.Less(t, time.Since(start), time.Minute)
+
+	// Serve may not have started before the server got stopped.
+	if err := <-serveErr; err != nil {
+		require.ErrorIs(t, err, grpc.ErrServerStopped)
 	}
 }

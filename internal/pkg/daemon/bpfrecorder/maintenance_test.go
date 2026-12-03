@@ -24,7 +24,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -508,6 +510,100 @@ func TestUnresolvedContainerReportedViaSibling(t *testing.T) {
 
 				cancel()
 			}
+		})
+	}
+}
+
+// TestProfileMetricCountsSeccompProfiles asserts that the processes of a
+// recorded container count for its seccomp profile in the seccomp profile
+// metric, and never for an AppArmor profile recorded for it: whether the
+// profiles got cached after the processes or before, and also if the seccomp
+// profile got cached again after the AppArmor one, like after its collection.
+func TestProfileMetricCountsSeccompProfiles(t *testing.T) {
+	t.Parallel()
+
+	const (
+		key              = 7
+		mntns            = 4026533247
+		apparmorProfile  = "apparmor_ctr_x_1"
+		seccompAnnotated = config.SeccompProfileRecordBpfAnnotationKey + "ctr"
+		apparmorAnnotate = config.ApparmorProfileRecordBpfAnnotationKey + "ctr"
+	)
+
+	for name, tc := range map[string]struct {
+		annotations map[string]string
+		want        []string
+	}{
+		"seccomp and AppArmor": {
+			annotations: map[string]string{seccompAnnotated: profile, apparmorAnnotate: apparmorProfile},
+			want:        []string{profile, profile, profile},
+		},
+		"AppArmor only": {
+			annotations: map[string]string{apparmorAnnotate: apparmorProfile},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			sut, mock := newClusterRecorder(true, true)
+
+			var (
+				mu   sync.Mutex
+				sent []string
+			)
+
+			mock.DialMetricsReturns(&grpc.ClientConn{}, nil)
+			mock.SendMetricCalls(
+				func(_ apimetrics.Metrics_BpfIncClient, req *apimetrics.BpfRequest) error {
+					mu.Lock()
+					defer mu.Unlock()
+
+					sent = append(sent, req.GetProfile())
+
+					return nil
+				},
+			)
+
+			require.NoError(t, sut.connectMetrics(t.Context()))
+
+			go sut.metrics.Run(t.Context())
+
+			recorded := podWithContainer(tc.annotations)
+			watchPods(t, sut, recorded)
+
+			// A process which recorded before the profiles got known.
+			require.True(t, sut.containerKeys.InsertWithMntns(key, mntns, containerID))
+			sut.cacheProfilesOfUnresolvedContainers()
+
+			// Another process of the mapped key.
+			newPid := func() {
+				sut.handleNewPidEvent(newPidEvent{
+					pid: 1, mntns: mntns, key: key, generation: sut.recordingGeneration.Load(),
+				})
+			}
+			newPid()
+
+			// The collected seccomp profile gets cached again, after the
+			// AppArmor one.
+			sut.containerIDToProfileMap.DeleteProfile(profile)
+			sut.cacheProfilesOfPod(recorded, sut.recordingGeneration.Load())
+			newPid()
+
+			snapshot := func() []string {
+				mu.Lock()
+				defer mu.Unlock()
+
+				return slices.Clone(sent)
+			}
+
+			if len(tc.want) > 0 {
+				require.Eventually(t, func() bool { return len(snapshot()) == len(tc.want) },
+					time.Minute, time.Millisecond)
+			}
+
+			require.Never(t, func() bool { return len(snapshot()) > len(tc.want) },
+				100*time.Millisecond, 10*time.Millisecond)
+			require.Equal(t, tc.want, snapshot())
 		})
 	}
 }
@@ -1259,12 +1355,12 @@ func TestInsertProfileOfStoppedRecording(t *testing.T) {
 	stale := sut.recordingGeneration.Load()
 	sut.recordingGeneration.Add(1)
 
-	sut.insertProfile(containerID, "profile", stale)
+	sut.insertProfile(containerID, "profile", stale, true)
 
 	_, ok := sut.containerIDToProfileMap.Get(containerID)
 	require.False(t, ok)
 
-	sut.insertProfile(containerID, "profile", sut.recordingGeneration.Load())
+	sut.insertProfile(containerID, "profile", sut.recordingGeneration.Load(), true)
 
 	profile, ok := sut.containerIDToProfileMap.Get(containerID)
 	require.True(t, ok)

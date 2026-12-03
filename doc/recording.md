@@ -113,6 +113,15 @@ to use the log enricher:
   sysctl -w kernel.printk_ratelimit_burst=0
   ```
 
+  If the audit log does not exist when the log enricher or the
+  [JSON enricher](audit-logging-guide.md) starts, it reads syslog and also
+  the audit log once it appears, so that the records keep coming if auditd
+  starts later. The kernel may log the records it queued while auditd did not
+  run to both, which the enrichers then read twice. The log enricher records
+  their syscalls once, but they show up twice in its log and its metrics. The
+  JSON enricher may write their syscalls into a second audit log entry for the
+  same process.
+
 [auditd]: https://man7.org/linux/man-pages/man8/auditd.8.html
 [syslog]: https://man7.org/linux/man-pages/man3/syslog.3.html
 

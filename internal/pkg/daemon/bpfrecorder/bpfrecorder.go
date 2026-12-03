@@ -74,6 +74,10 @@ const (
 	eventTypeExec           uint8         = 6
 	excludeMntnsEnabled     byte          = 1
 
+	// grpcStopTimeout bounds the graceful stop of the GRPC server, which
+	// waits for the running requests, like collecting a profile.
+	grpcStopTimeout = 5 * time.Second
+
 	// eventsQueueSize is how many events the consumer of the ring buffer can
 	// fall behind. libbpfgo hands every event to the channel from the thread
 	// polling the ring buffer, so an unbuffered channel makes the poll wait
@@ -499,8 +503,8 @@ func (b *BpfRecorder) Syscalls() *bpf.BPFMap {
 	return b.Seccomp.syscalls
 }
 
-// Run the BpfRecorder.
-func (b *BpfRecorder) Run() error {
+// Run the BpfRecorder until ctx is done or its GRPC server fails.
+func (b *BpfRecorder) Run(ctx context.Context) error {
 	b.logger.Info("Setting up caches", "expiry", defaultCacheTimeout)
 
 	go b.pidToContainerIDCache.Start()
@@ -543,7 +547,7 @@ func (b *BpfRecorder) Run() error {
 		return fmt.Errorf("watch pods of node %s: %w", b.nodeName, err)
 	}
 
-	podsCtx, stopPods := context.WithCancel(context.Background())
+	podsCtx, stopPods := context.WithCancel(ctx)
 	defer stopPods()
 
 	go b.pods.Run(podsCtx)
@@ -585,7 +589,7 @@ func (b *BpfRecorder) Run() error {
 
 	// The streams are bound to the context, so that stopping the sender
 	// releases them as well.
-	metricsCtx, stopMetrics := context.WithCancel(context.Background())
+	metricsCtx, stopMetrics := context.WithCancel(ctx)
 	defer stopMetrics()
 
 	if err := b.connectMetrics(metricsCtx); err != nil {
@@ -611,6 +615,8 @@ func (b *BpfRecorder) Run() error {
 
 	b.logger.Info("Loading BPF program")
 
+	// The events get handled until Close, not until ctx is done.
+	//nolint:contextcheck // see above
 	if err := b.Load(); err != nil {
 		return fmt.Errorf("bpf load: %w", err)
 	}
@@ -629,7 +635,7 @@ func (b *BpfRecorder) Run() error {
 
 	b.logger.Info("BPF start/stop self-test successful.")
 
-	maintenanceCtx, stopMaintenance := context.WithCancel(context.Background())
+	maintenanceCtx, stopMaintenance := context.WithCancel(ctx)
 	defer stopMaintenance()
 
 	go b.runMaintenance(maintenanceCtx)
@@ -641,7 +647,20 @@ func (b *BpfRecorder) Run() error {
 
 	serving = true
 
-	return b.Serve(grpcServer, listener)
+	serveErr := daemongrpc.Serve(func() error { return b.Serve(grpcServer, listener) })
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("run GRPC server: %w", err)
+	case <-ctx.Done():
+		b.logger.Info("Stopping bpf recorder", "reason", ctx.Err().Error())
+
+		// Stopping the server closes the listener, and lets the deferred
+		// cleanup unload the BPF programs.
+		daemongrpc.Stop(grpcServer, grpcStopTimeout, b.logger)
+
+		return nil
+	}
 }
 
 // connectMetrics sets up the metrics sender and waits for the initial stream,
@@ -2131,8 +2150,8 @@ func (b *BpfRecorder) handleNewPidEvent(event newPidEvent) {
 	// lookup of its container.
 	containerID, mapped := b.containerKeys.Get(key)
 	if mapped {
-		if profile, ok := b.containerIDToProfileMap.Get(containerID); ok {
-			b.trackProfileMetric(mntns, profile)
+		if _, ok := b.containerIDToProfileMap.Get(containerID); ok {
+			b.trackSeccompProfileMetric(mntns, containerID)
 
 			return
 		}
@@ -2242,7 +2261,7 @@ func (b *BpfRecorder) handleNewPidEvent(event newPidEvent) {
 		"pid", pid, "mntns", mntns, "profile", profile,
 	)
 
-	b.trackProfileMetric(mntns, profile)
+	b.trackSeccompProfileMetric(mntns, containerID)
 }
 
 // errProcessChanged is returned by verifyProcess if the PID of a reported
@@ -2517,6 +2536,16 @@ func (b *BpfRecorder) FindProcMountNamespace(pid uint32) (uint32, error) {
 	return uint32(ns), nil
 }
 
+// trackSeccompProfileMetric counts the process of the mount namespace for the
+// seccomp profile recorded for the container, if any. The metric is about
+// seccomp profiles, an AppArmor profile recorded for the container does not
+// count.
+func (b *BpfRecorder) trackSeccompProfileMetric(mntns uint32, containerID string) {
+	if profile, ok := b.containerIDToProfileMap.SeccompProfile(containerID); ok {
+		b.trackProfileMetric(mntns, profile)
+	}
+}
+
 func (b *BpfRecorder) trackProfileMetric(mntns uint32, profile string) {
 	if b.metrics == nil {
 		return
@@ -2729,6 +2758,8 @@ func (b *BpfRecorder) cacheProfilesOfPod(pod *v1.Pod, generation uint64) bool {
 	for _, containerID := range podindex.ContainerIDs(pod) {
 		containerName, _ := podindex.ContainerName(pod, containerID)
 
+		// The seccomp profile goes first, so that reportUnreportedKeys
+		// reports the keys of the container for it.
 		for _, annotation := range []string{
 			config.SeccompProfileRecordBpfAnnotationKey,
 			config.ApparmorProfileRecordBpfAnnotationKey,
@@ -2751,7 +2782,8 @@ func (b *BpfRecorder) cacheProfilesOfPod(pod *v1.Pod, generation uint64) bool {
 					"podName", pod.Name,
 					"containerName", containerName,
 				)
-				b.insertProfile(containerID, profile, generation)
+				b.insertProfile(containerID, profile, generation,
+					annotation == config.SeccompProfileRecordBpfAnnotationKey)
 			}
 		}
 	}
@@ -2763,8 +2795,8 @@ func (b *BpfRecorder) cacheProfilesOfPod(pod *v1.Pod, generation uint64) bool {
 // generation, unless that recording stopped meanwhile. StopRecording holds
 // the write lock while it ends the recording and clears the tables, so that a
 // lookup which is still running cannot repopulate them, see insertKey.
-func (b *BpfRecorder) insertProfile(containerID, profile string, generation uint64) {
-	if !b.cacheProfile(containerID, profile, generation) {
+func (b *BpfRecorder) insertProfile(containerID, profile string, generation uint64, seccomp bool) {
+	if !b.cacheProfile(containerID, profile, generation, seccomp) {
 		return
 	}
 
@@ -2772,8 +2804,13 @@ func (b *BpfRecorder) insertProfile(containerID, profile string, generation uint
 }
 
 // cacheProfile caches the profile of the container, unless the recording of
-// the generation ended.
-func (b *BpfRecorder) cacheProfile(containerID, profile string, generation uint64) bool {
+// the generation ended. A seccomp profile is the one the processes of the
+// container count for in the metrics, see trackSeccompProfileMetric.
+func (b *BpfRecorder) cacheProfile(
+	containerID, profile string,
+	generation uint64,
+	seccomp bool,
+) bool {
 	b.attachUnattachMutex.RLock()
 	defer b.attachUnattachMutex.RUnlock()
 
@@ -2785,7 +2822,12 @@ func (b *BpfRecorder) cacheProfile(containerID, profile string, generation uint6
 	defer b.cacheMu.Unlock()
 
 	b.forgetCollected(profile, containerID)
-	b.containerIDToProfileMap.InsertAt(containerID, profile, generation)
+
+	if seccomp {
+		b.containerIDToProfileMap.InsertSeccompAt(containerID, profile, generation)
+	} else {
+		b.containerIDToProfileMap.InsertAt(containerID, profile, generation)
+	}
 
 	return true
 }
@@ -2804,7 +2846,7 @@ func (b *BpfRecorder) reportUnreportedKeys(containerID, profile string) {
 			"mntns", mntns, "profile", profile,
 		)
 
-		b.trackProfileMetric(mntns, profile)
+		b.trackSeccompProfileMetric(mntns, containerID)
 	}
 }
 

@@ -84,6 +84,30 @@ func Test_isAuditLine(t *testing.T) {
 			true,
 		},
 		{
+			"Should identify SELinux log lines from the kernel log",
+			//nolint:lll // no need to wrap
+			`audit: type=1400 audit(1613173578.156:2946): avc:  denied  { write } for  pid=75594 comm="app" name="data" dev="tmpfs" ino=612460 scontext=system_u:system_r:container_t:s0:c4,c808 tcontext=system_u:object_r:var_lib_t:s0 tclass=dir permissive=0`,
+			true,
+		},
+		{
+			"Should ignore SELinux granted log lines",
+			//nolint:lll // no need to wrap
+			`type=AVC msg=audit(1613173578.156:2947): avc:  granted  { setenforce } for  pid=75595 comm="app" scontext=system_u:system_r:container_t:s0:c4,c808 tcontext=system_u:object_r:security_t:s0 tclass=security`,
+			false,
+		},
+		{
+			"Should ignore SELinux granted log lines from the kernel log",
+			//nolint:lll // no need to wrap
+			`audit: type=1400 audit(1613173578.156:2948): avc:  granted  { setbool } for  pid=75596 comm="app" scontext=system_u:system_r:container_t:s0:c4,c808 tcontext=system_u:object_r:security_t:s0 tclass=security`,
+			false,
+		},
+		{
+			"Should ignore SELinux log lines with denied only after the permissions",
+			//nolint:lll // no need to wrap
+			`type=AVC msg=audit(1613173578.156:2949): avc:  granted  { read } for  pid=75597 comm="denied" scontext=system_u:system_r:container_t:s0:c4,c808 tcontext=system_u:object_r:var_lib_t:s0 tclass=file`,
+			false,
+		},
+		{
 			"Should identify AppArmor log lines",
 			//nolint:lll // no need to wrap
 			`audit: type=1400 audit(1668191154.949:64): apparmor="DENIED" operation="exec" profile="profile-name" name="/usr/local/bin/sample-app" pid=4166 comm="tini"`,

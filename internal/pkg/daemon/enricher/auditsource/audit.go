@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,9 +36,10 @@ import (
 
 type AuditdSource struct {
 	logger logr.Logger
-	// path is the file to follow, the audit log or syslog if it is empty.
-	path string
-	file *tailer.Tailer
+	// paths are the files to follow, at most two, see common.LogFilePaths
+	// if there are none.
+	paths []string
+	files []*tailer.Tailer
 	// done is closed by Stop, so that the forwarding goroutine does not wait
 	// for a consumer which is gone.
 	done     chan struct{}
@@ -52,28 +54,39 @@ func NewAuditdSource(logger logr.Logger) *AuditdSource {
 }
 
 func (a *AuditdSource) StartTail() (log chan *types.AuditLine, err error) {
-	filePath := a.path
-	if filePath == "" {
+	filePaths := a.paths
+	if len(filePaths) == 0 {
 		// Use auditd logs as main source or syslog as fallback.
-		filePath = common.LogFilePath()
+		filePaths = common.LogFilePaths()
 	}
 
-	// If the file does not exist, then the tailer waits for it to appear.
-	a.file, err = tailer.Follow(filePath, tailer.Config{})
-	if err != nil {
-		return nil, err
+	lines := make([]<-chan string, 2)
+
+	for i, filePath := range filePaths[:min(len(filePaths), len(lines))] {
+		// If the file does not exist, then the tailer waits for it to appear.
+		file, err := tailer.Follow(filePath, tailer.Config{})
+		if err != nil {
+			a.Stop()
+
+			return nil, err
+		}
+
+		a.logger.Info("Reading from file", "path", filePath)
+
+		a.files = append(a.files, file)
+		lines[i] = file.Lines()
 	}
 
 	log = make(chan *types.AuditLine, 32)
 
-	go a.forward(a.file.Lines(), log)
+	go a.forward(log, lines[0], lines[1])
 
 	return log, nil
 }
 
-// forward sends the audit lines of the log lines to log until the lines end
-// or the source is stopped.
-func (a *AuditdSource) forward(lines <-chan string, log chan<- *types.AuditLine) {
+// forward sends the audit lines of the log lines to log until any of the
+// lines end or the source is stopped. A nil channel of lines never receives.
+func (a *AuditdSource) forward(log chan<- *types.AuditLine, lines, moreLines <-chan string) {
 	defer close(log)
 
 	for {
@@ -84,10 +97,12 @@ func (a *AuditdSource) forward(lines <-chan string, log chan<- *types.AuditLine)
 
 		select {
 		case line, ok = <-lines:
-			if !ok {
-				return
-			}
+		case line, ok = <-moreLines:
 		case <-a.done:
+			return
+		}
+
+		if !ok {
 			return
 		}
 
@@ -109,11 +124,12 @@ func (a *AuditdSource) forward(lines <-chan string, log chan<- *types.AuditLine)
 }
 
 func (a *AuditdSource) TailErr() error {
-	if a.file == nil {
-		return nil
+	errs := make([]error, 0, len(a.files))
+	for _, file := range a.files {
+		errs = append(errs, file.Err())
 	}
 
-	return a.file.Err()
+	return errors.Join(errs...)
 }
 
 func (a *AuditdSource) Stop() {
@@ -121,8 +137,8 @@ func (a *AuditdSource) Stop() {
 		close(a.done)
 	})
 
-	if a.file != nil {
-		a.file.Stop()
+	for _, file := range a.files {
+		file.Stop()
 	}
 }
 
@@ -339,6 +355,14 @@ func extractAvcLine(body string, fields auditFields) *types.AuditLine {
 	return extractSelinuxLine(body, fields)
 }
 
+// selinuxDenied returns whether the text of an AVC record before its
+// permissions, like "avc:  denied  ", says the permissions were denied. The
+// kernel also logs "granted" for the permissions of auditallow rules, which
+// were not denied and must not end up in a recorded profile.
+func selinuxDenied(prefix string) bool {
+	return slices.Contains(strings.Fields(prefix), "denied")
+}
+
 func extractSeccompLine(fields auditFields) *types.AuditLine {
 	pid, okPid := fields.get("pid")
 	syscall, okSyscall := fields.get("syscall")
@@ -405,19 +429,25 @@ func extractProcessID(line *types.AuditLine, capturedProcessID string) bool {
 }
 
 func extractSelinuxLine(body string, fields auditFields) *types.AuditLine {
-	perms := selinuxPermsRegex.FindStringSubmatch(body)
+	perms := selinuxPermsRegex.FindStringSubmatchIndex(body)
+	// The match and its submatch, two indexes each.
+	if len(perms) != 4 || !selinuxDenied(body[:perms[0]]) {
+		return nil
+	}
+
+	permList := body[perms[2]:perms[3]]
 	pid, okPid := fields.get("pid")
 	scontext, okScontext := fields.get("scontext")
 	tcontext, okTcontext := fields.get("tcontext")
 	tclass, okTclass := fields.get("tclass")
 
-	if perms == nil || !okPid || !okScontext || !okTcontext || !okTclass {
+	if !okPid || !okScontext || !okTcontext || !okTclass {
 		return nil
 	}
 
 	line := types.AuditLine{
 		AuditType: types.AuditTypeSelinux,
-		Perm:      validUTF8(perms[1]),
+		Perm:      validUTF8(permList),
 		Scontext:  scontext,
 		Tcontext:  tcontext,
 		Tclass:    tclass,

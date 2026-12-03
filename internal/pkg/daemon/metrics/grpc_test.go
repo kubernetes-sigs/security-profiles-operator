@@ -20,9 +20,7 @@ import (
 	"net"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
@@ -203,72 +201,6 @@ func TestBpfIncOverGRPC(t *testing.T) {
 	require.Equal(t, map[string]float64{
 		"mount_namespace=4026531840,node=node,profile=profile": 3,
 	}, series(t, sut.metricSeccompProfileBpf))
-}
-
-// TestStopGRPCServerWithOpenStream asserts that a stream, which a client
-// keeps open, does not keep the server from stopping.
-func TestStopGRPCServerWithOpenStream(t *testing.T) {
-	t.Parallel()
-
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	server := grpc.NewServer()
-	api.RegisterMetricsServer(server, New())
-
-	serveErr := make(chan error, 1)
-
-	go func() { serveErr <- server.Serve(listener) }()
-
-	conn, err := grpc.NewClient(listener.Addr().String(), daemongrpc.DialOptions()...)
-	require.NoError(t, err)
-
-	t.Cleanup(func() { require.NoError(t, conn.Close()) })
-
-	stream, err := api.NewMetricsClient(conn).AuditInc(t.Context())
-	require.NoError(t, err)
-
-	// The server only knows about the stream once a request arrived.
-	require.NoError(t, stream.Send(&api.AuditRequest{Node: "node"}))
-
-	stopped := make(chan struct{})
-
-	go func() {
-		stopGRPCServer(server, 10*time.Millisecond, logr.Discard())
-		close(stopped)
-	}()
-
-	select {
-	case <-stopped:
-	case <-time.After(time.Minute):
-		require.FailNow(t, "the server did not stop")
-	}
-
-	require.NoError(t, <-serveErr)
-}
-
-// TestStopGRPCServerGracefully asserts that a server without streams stops
-// without waiting for the timeout.
-func TestStopGRPCServerGracefully(t *testing.T) {
-	t.Parallel()
-
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	server := grpc.NewServer()
-	serveErr := make(chan error, 1)
-
-	go func() { serveErr <- server.Serve(listener) }()
-
-	start := time.Now()
-
-	stopGRPCServer(server, time.Hour, logr.Discard())
-	require.Less(t, time.Since(start), time.Minute)
-
-	// Serve may not have started before the server got stopped.
-	if err := <-serveErr; err != nil {
-		require.ErrorIs(t, err, grpc.ErrServerStopped)
-	}
 }
 
 // TestAuditIncOversizedOverGRPC asserts that a request above the size limit

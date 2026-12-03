@@ -151,7 +151,7 @@ provides these metrics on `/metrics-spod`, which are always prefixed with
 | `seccomp_profile_bpf_total`     | `node`, `mount_namespace`, `profile`                                    | Counter | Amount of seccomp profile bpf events. Requires the bpf recorder to be enabled.                |
 | `seccomp_profile_error_total`   | `reason`                                                                | Counter | Amount of seccomp profile errors.                                                             |
 | `selinux_profile_total`         | `operation`                                                             | Counter | Amount of SELinux profile operations.                                                         |
-| `selinux_profile_audit_total`   | `node`, `namespace`, `pod`, `container`, `scontext`, `tcontext`         | Counter | Amount of SELinux profile audits. Requires the log enricher to be enabled.                    |
+| `selinux_profile_audit_total`   | `node`, `namespace`, `pod`, `container`, `scontext`, `tcontext`         | Counter | Amount of SELinux denials, also in permissive mode. Requires the log enricher to be enabled.  |
 | `selinux_profile_error_total`   | `reason`                                                                | Counter | Amount of SELinux profile errors.                                                             |
 | `apparmor_profile_total`        | `operation`                                                             | Counter | Amount of AppArmor profile operations.                                                        |
 | `apparmor_profile_audit_total`  | `node`, `namespace`, `pod`, `container`, `profile`, `operation`, `apparmor` | Counter | Amount of AppArmor profile audits. Requires the log enricher to be enabled.               |
@@ -182,8 +182,9 @@ The labels have the following meaning:
   complain mode) or `AUDIT`. Every event with `DENIED` also increments
   `apparmor_profile_denial_total`.
 - `mount_namespace` and `profile` of `seccomp_profile_bpf_total` are the mount
-  namespace of a new process the bpf recorder saw, and the name of the profile
-  which gets recorded for its container.
+  namespace of a new process the bpf recorder saw, and the name of the seccomp
+  profile which gets recorded for its container. The processes of a container
+  which only gets recorded for AppArmor are not counted.
 - `reason` of the error metrics is the reason of the failure, which the daemon
   also uses for the warning event on the profile or node.
 - `metric` of `series_dropped_total` is the name of the per workload metric,

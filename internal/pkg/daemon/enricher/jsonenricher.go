@@ -85,6 +85,9 @@ type JsonEnricher struct {
 	// warned holds the warnings about unknown syscalls which got logged
 	// already, which would otherwise be logged for every audit line.
 	warned onceWarner
+	// logFilePaths returns the files to follow, at most two, see
+	// common.LogFilePaths.
+	logFilePaths func() []string
 }
 
 type JsonEnricherOptions struct {
@@ -186,7 +189,8 @@ func NewJsonEnricherArgs(logger logr.Logger, opts *JsonEnricherOptions) (*JsonEn
 		),
 		enricherFilters: enricherFilters,
 		// Read once, like the rest of the configuration.
-		nodeName: os.Getenv(config.NodeNameEnvKey),
+		nodeName:     os.Getenv(config.NodeNameEnvKey),
+		logFilePaths: common.LogFilePaths,
 	}
 
 	w, err := getWriter(actualOpts)
@@ -276,15 +280,24 @@ func (e *JsonEnricher) run(ctx context.Context) error {
 	defer e.processCache.Stop()
 
 	// Use auditd logs as main source or syslog as fallback.
-	filePath := common.LogFilePath()
+	filePaths := e.logFilePaths()
+	tailFiles := make([]*tailer.Tailer, 0, 2)
 
-	// If the file does not exist, then the tailer waits for it to appear.
-	tailFile, err := e.TailFile(filePath, tailer.Config{})
-	if err != nil {
-		return fmt.Errorf("tailing file: %w", err)
+	for _, filePath := range filePaths[:min(len(filePaths), cap(tailFiles))] {
+		// If the file does not exist, then the tailer waits for it to appear.
+		tailFile, err := e.TailFile(filePath, tailer.Config{})
+		if err != nil {
+			for _, started := range tailFiles {
+				e.StopTail(started)
+			}
+
+			return fmt.Errorf("tailing file: %w", err)
+		}
+
+		e.logger.Info("Reading from file", "path", filePath)
+
+		tailFiles = append(tailFiles, tailFile)
 	}
-
-	e.logger.Info("Reading from file", "path", filePath)
 
 	bpfProcCache := bpfrecorder.NewBpfProcessCache(e.logger)
 
@@ -301,33 +314,50 @@ func (e *JsonEnricher) run(ctx context.Context) error {
 		// Emit what the processes did since their buckets were last
 		// flushed: deleting the buckets runs the eviction callbacks, and
 		// unsubscribing waits for them before the writer gets closed.
-		e.StopTail(tailFile)
+		for _, tailFile := range tailFiles {
+			e.StopTail(tailFile)
+		}
+
 		e.logLinesCache.DeleteAll()
 		unsubscribe()
 		e.closeLogWriter()
 	}()
 
-	// The janitor of the cache emits the buckets once they expire.
-	lines := e.Lines(tailFile)
+	// The janitor of the cache emits the buckets once they expire. A nil
+	// channel of lines never receives.
+	lines := make([]<-chan string, 2)
+	for i, tailFile := range tailFiles {
+		lines[i] = e.Lines(tailFile)
+	}
 
 	for {
+		var (
+			line  string
+			ok    bool
+			ended *tailer.Tailer
+		)
+
 		select {
 		case <-ctx.Done():
 			e.logger.Info("Stopping audit JSON logging", "reason", ctx.Err().Error())
 
 			return nil
-		case line, ok := <-lines:
-			if !ok {
-				err := e.Reason(tailFile)
-				if err == nil {
-					err = errTailEnded
-				}
+		case line, ok = <-lines[0]:
+			ended = tailFiles[0]
+		case line, ok = <-lines[1]:
+			ended = tailFiles[1]
+		}
 
-				return fmt.Errorf("enricher failed: %w", err)
+		if !ok {
+			err := e.Reason(ended)
+			if err == nil {
+				err = errTailEnded
 			}
 
-			e.processLine(line)
+			return fmt.Errorf("enricher failed: %w", err)
 		}
+
+		e.processLine(line)
 	}
 }
 

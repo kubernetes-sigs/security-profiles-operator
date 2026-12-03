@@ -22,7 +22,9 @@ package daemongrpc
 import (
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/go-logr/logr"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -67,6 +69,28 @@ func Serve(serve func() error) <-chan error {
 	}()
 
 	return errs
+}
+
+// Stop gracefully stops server, and stops it forcefully once timeout passed,
+// since open streams keep a graceful stop waiting.
+func Stop(server *grpc.Server, timeout time.Duration, log logr.Logger) {
+	stopped := make(chan struct{})
+
+	go func() {
+		server.GracefulStop()
+		close(stopped)
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-stopped:
+	case <-timer.C:
+		log.Info("Stopping GRPC server forcefully, streams are still open", "timeout", timeout)
+		server.Stop()
+		<-stopped
+	}
 }
 
 // Dial creates a client of the server listening on the unix socket.

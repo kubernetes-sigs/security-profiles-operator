@@ -141,3 +141,18 @@ func TestAuditTime(t *testing.T) {
 	_, err = AuditTime("invalid")
 	require.Error(t, err)
 }
+
+func TestLogFilePaths(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	auditLog := filepath.Join(dir, "audit.log")
+	syslog := filepath.Join(dir, "syslog")
+
+	// Until auditd runs, the records go to syslog, and to the audit log
+	// once it does.
+	require.Equal(t, []string{syslog, auditLog}, logFilePaths(auditLog, syslog))
+
+	require.NoError(t, os.WriteFile(auditLog, nil, 0o600))
+	require.Equal(t, []string{auditLog}, logFilePaths(auditLog, syslog))
+}
