@@ -124,7 +124,9 @@ $ kubectl --namespace my-namespace get deployment myapp --output=jsonpath='{.spe
 ```
 
 A security profile that is in use by existing pods cannot be deleted until the
-pods exit or are removed, the profile deletion is protected by finalizers.
+pods exit or are removed, the profile deletion is protected by finalizers. An
+operator [restricted to namespaces](configuration.md#restrict-the-operator-to-namespaces)
+only counts the pods in those namespaces.
 Completed pods, like the ones of a finished Job, do not count as using the
 profile. The `status.activeWorkloads` of a profile lists the first 1000 pods
 using it and `status.activeWorkloadsCount` counts all of them.

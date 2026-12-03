@@ -79,6 +79,7 @@ const (
 	reasonCannotMountCustomTemplates string = "CannotMountCustomTemplates"
 	reasonInvalidKubeletDirLabel     string = "InvalidKubeletDirLabel"
 	reasonIgnoredSelinuxTypeTag      string = "IgnoredSelinuxTypeTag"
+	reasonNoDaemonScheduled          string = "NoDaemonScheduled"
 
 	// reasonUnsupportedName is the reason of the Ready condition of a SPOD
 	// which is not named spod.
@@ -166,6 +167,17 @@ type ReconcileSPOd struct {
 	// warnIgnoredSelinuxTypeTag.
 	typeTagWarningMu sync.Mutex
 	typeTagWarned    spodGeneration
+
+	// customTemplatesWarningMu guards customTemplatesWarned, the SPOD and its
+	// generation for which the ignored custom templates got logged last, see
+	// configureSelinux.
+	customTemplatesWarningMu sync.Mutex
+	customTemplatesWarned    spodGeneration
+
+	// noDaemonMu guards noDaemonWarned, the SPOD for which the DaemonSet
+	// without a scheduled pod got reported, see warnNoDaemonScheduled.
+	noDaemonMu     sync.Mutex
+	noDaemonWarned *types.UID
 
 	// logVolumeWarningMu guards logVolumeWarned, the configuration for which
 	// the too small JSON enricher log volume got reported last, see
@@ -296,6 +308,15 @@ func (r *ReconcileSPOd) Reconcile(
 		}
 
 		return reconcile.Result{}, fmt.Errorf("getting spod configuration: %w", err)
+	}
+
+	// The garbage collector deletes the operands of a SPOD which is being
+	// deleted, for example in the foreground. Those deletions trigger
+	// reconciles, which must not create the operands again.
+	if !spod.GetDeletionTimestamp().IsZero() {
+		logger.V(config.VerboseLevel).Info("Not reconciling the SPOD which is being deleted")
+
+		return reconcile.Result{}, nil
 	}
 
 	// The daemons, the webhooks and the node statuses only read the SPOD
@@ -456,6 +477,12 @@ func (r *ReconcileSPOd) renderOperands(
 
 	if r.caInjectType == bindata.CAInjectTypeCertManager {
 		ops.certManagerResources = bindata.GetCertManagerResources(r.namespace)
+
+		// A static webhook configuration comes with its own certificate,
+		// which may use another issuer, see SPODWebhookConfig.StaticConfig.
+		if ptr.Deref(spod.Spec.Webhook.StaticConfig, false) {
+			ops.certManagerResources = ops.certManagerResources.WithoutWebhookCert()
+		}
 	}
 
 	return ops, true, nil
@@ -571,7 +598,7 @@ func (r *ReconcileSPOd) reconcileOperands(
 	}
 
 	// An update patches the ServiceMonitor anyway.
-	if err := r.ensureServiceMonitor(ctx, ops.serviceMonitor); err != nil {
+	if err := r.ensureServiceMonitor(ctx, ops.serviceMonitor, false); err != nil {
 		return err
 	}
 
@@ -581,6 +608,8 @@ func (r *ReconcileSPOd) reconcileOperands(
 	}
 
 	rolledOut := daemonSetRolledOut(foundSPOd)
+
+	r.warnNoDaemonScheduled(spod, foundSPOd)
 
 	// The managed webhook fails closed, so the SPOD is only Running once it
 	// runs as well. A static webhook configuration is not managed here.
@@ -621,11 +650,15 @@ func (r *ReconcileSPOd) reconcileOperands(
 }
 
 // daemonSetRolledOut returns true if the DaemonSet controller observed the
-// current spec and every scheduled pod is up to date and available.
+// current spec, scheduled a pod on at least one node and every scheduled pod
+// is up to date and available. Without a scheduled pod no profile gets
+// installed, for example because the scheduling settings of the SPOD match
+// no node.
 func daemonSetRolledOut(ds *appsv1.DaemonSet) bool {
 	status := &ds.Status
 
 	return status.ObservedGeneration >= ds.Generation &&
+		status.DesiredNumberScheduled > 0 &&
 		status.UpdatedNumberScheduled == status.DesiredNumberScheduled &&
 		status.NumberAvailable == status.DesiredNumberScheduled &&
 		status.NumberReady == status.DesiredNumberScheduled
@@ -659,20 +692,24 @@ func (r *ReconcileSPOd) webhookRolledOut(ctx context.Context) (bool, error) {
 
 // ensureServiceMonitor patches the ServiceMonitor once per operator process,
 // and again serviceMonitorResync later, which recreates it if it got
-// deleted. The operator may not read it, so it cannot tell whether it is
-// current, and an upgrade which changes neither the DaemonSet nor the webhook
-// would keep the one of the previous version otherwise.
+// deleted. With force, which the creation and the update of the operands
+// use, it gets patched right away. The operator may not read it, so it
+// cannot tell whether it is current, and an upgrade which changes neither
+// the DaemonSet nor the webhook would keep the one of the previous version
+// otherwise.
 func (r *ReconcileSPOd) ensureServiceMonitor(
-	ctx context.Context, serviceMonitor *monitoringv1.ServiceMonitor,
+	ctx context.Context, serviceMonitor *monitoringv1.ServiceMonitor, force bool,
 ) error {
-	if synced := r.serviceMonitorSynced.Load(); synced != 0 &&
-		time.Since(time.Unix(0, synced)) < serviceMonitorResync {
-		return nil
-	}
+	if !force {
+		if synced := r.serviceMonitorSynced.Load(); synced != 0 &&
+			time.Since(time.Unix(0, synced)) < serviceMonitorResync {
+			return nil
+		}
 
-	if missing := r.serviceMonitorMissing.Load(); missing != 0 &&
-		time.Since(time.Unix(0, missing)) < serviceMonitorRetry {
-		return nil
+		if missing := r.serviceMonitorMissing.Load(); missing != 0 &&
+			time.Since(time.Unix(0, missing)) < serviceMonitorRetry {
+			return nil
+		}
 	}
 
 	if err := patchOrCreate(ctx, r.client, serviceMonitor.DeepCopy()); err != nil {
@@ -1079,20 +1116,7 @@ func (r *ReconcileSPOd) handleCreate(
 
 	r.log.Info("Deploying operator service monitor")
 
-	if err := r.client.Create(
-		ctx, ops.serviceMonitor,
-	); err != nil {
-		switch {
-		case bindata.IsNotFound(err):
-			r.log.Info("Service monitor resource does not seem to exist, ignoring")
-		case errors.IsAlreadyExists(err):
-			r.log.Info("Service monitor already exist, skipping")
-		default:
-			return fmt.Errorf("creating service monitor: %w", err)
-		}
-	}
-
-	return nil
+	return r.ensureServiceMonitor(ctx, ops.serviceMonitor, true)
 }
 
 // handleUpdate updates the operands, starting with the pod template of the
@@ -1151,18 +1175,7 @@ func (r *ReconcileSPOd) handleUpdate(
 
 	r.log.Info("Updating operator service monitor")
 
-	if err := patchOrCreate(ctx, r.client, ops.serviceMonitor); err != nil {
-		if bindata.IsNotFound(err) {
-			r.log.Info("Service monitor resource does not seem to exist, ignoring")
-		} else {
-			return fmt.Errorf("updating service monitor: %w", err)
-		}
-	} else {
-		// Like ensureServiceMonitor, so that the resync starts.
-		r.serviceMonitorSynced.Store(time.Now().UnixNano())
-	}
-
-	return nil
+	return r.ensureServiceMonitor(ctx, ops.serviceMonitor, true)
 }
 
 // warnIgnoredSelinuxTypeTag reports a SELinux type tag of the SPOD which does
@@ -1192,6 +1205,57 @@ func (r *ReconcileSPOd) warnIgnoredSelinuxTypeTag(spod *spodapi.SecurityProfiles
 	)
 
 	r.typeTagWarned = current
+}
+
+// warnNoDaemonScheduled reports a DaemonSet which the DaemonSet controller
+// scheduled on no node, so that no profile gets installed. It reports it once
+// when the DaemonSet gets into that state, not on every reconcile, and again
+// after a pod got scheduled in between.
+func (r *ReconcileSPOd) warnNoDaemonScheduled(
+	spod *spodapi.SecurityProfilesOperatorDaemon, ds *appsv1.DaemonSet,
+) {
+	noDaemon := ds.Status.ObservedGeneration >= ds.Generation &&
+		ds.Status.DesiredNumberScheduled == 0
+
+	r.noDaemonMu.Lock()
+	defer r.noDaemonMu.Unlock()
+
+	if !noDaemon {
+		r.noDaemonWarned = nil
+
+		return
+	}
+
+	if r.noDaemonWarned != nil && *r.noDaemonWarned == spod.GetUID() {
+		return
+	}
+
+	r.record.Eventf(
+		spod, nil, corev1.EventTypeWarning, reasonNoDaemonScheduled, util.EventActionReconcile,
+		"The %s DaemonSet runs on no node, so no profile gets installed, check "+
+			"spec.scheduling of the SecurityProfilesOperatorDaemon and the taints of the nodes",
+		config.SPOdName,
+	)
+
+	r.noDaemonWarned = new(spod.GetUID())
+}
+
+// logIgnoredCustomTemplates logs the custom templates of the SPOD which get
+// ignored, because SELinux is disabled. Every reconcile renders the SPOD, so
+// it only logs every generation of the SPOD once.
+func (r *ReconcileSPOd) logIgnoredCustomTemplates(spod *spodapi.SecurityProfilesOperatorDaemon) {
+	current := spodGeneration{uid: spod.GetUID(), generation: spod.GetGeneration()}
+
+	r.customTemplatesWarningMu.Lock()
+	defer r.customTemplatesWarningMu.Unlock()
+
+	if r.customTemplatesWarned == current {
+		return
+	}
+
+	r.log.Info("customTemplatesConfigMap is set but SELinux is disabled, the field will be ignored")
+
+	r.customTemplatesWarned = current
 }
 
 // warnWeakenedBinding reports the webhook options of the SPOD which weaken the
@@ -1335,9 +1399,7 @@ func (r *ReconcileSPOd) configureSelinux(
 
 	if !enableSelinux {
 		if cfg.Spec.Selinux.CustomTemplatesConfigMap != "" {
-			r.log.Info(
-				"customTemplatesConfigMap is set but SELinux is disabled, the field will be ignored",
-			)
+			r.logIgnoredCustomTemplates(cfg)
 		}
 
 		return nil

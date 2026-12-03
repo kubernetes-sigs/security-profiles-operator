@@ -225,7 +225,7 @@ kubectl -n security-profiles-operator logs --selector name=spod -c bpf-recorder 
 ### With the log enricher
 
 To record by using the [log enricher](#log-enricher), create a
-`ProfileRecording` which is using `recorder: Logs`, like
+`ProfileRecording` which is using `recorder: Logs`, for example this variant of
 [`profilerecording-seccomp-logs.yaml`](../examples/profilerecording-seccomp-logs.yaml):
 
 ```yaml
@@ -300,7 +300,7 @@ test-recording-redis   Installed   15s
 ### With the BPF recorder
 
 To record by using the [BPF recorder](#bpf-recorder), create a
-`ProfileRecording` which is using `recorder: Bpf`, like
+`ProfileRecording` which is using `recorder: Bpf`, for example this variant of
 [`profilerecording-seccomp-bpf.yaml`](../examples/profilerecording-seccomp-bpf.yaml):
 
 ```yaml
@@ -356,7 +356,7 @@ kubectl create ns spo-test
 kubectl label ns spo-test spo.x-k8s.io/enable-recording=
 ```
 
-Set up an AppArmor profile recording for the `nginx` pods, like
+Set up an AppArmor profile recording for the `nginx` pods, a variant of
 [`profilerecording-apparmor-bpf.yaml`](../examples/profilerecording-apparmor-bpf.yaml):
 
 ```shell
@@ -439,7 +439,7 @@ kubectl label ns spo-selinux spo.x-k8s.io/enable-recording= \
   pod-security.kubernetes.io/enforce=privileged
 ```
 
-Create a `ProfileRecording` which is using `recorder: Logs`, like
+Create a `ProfileRecording` which is using `recorder: Logs`, a variant of
 [`profilerecording-selinux-logs.yaml`](../examples/profilerecording-selinux-logs.yaml):
 
 ```shell
@@ -518,9 +518,10 @@ shows how a pod uses the profile.
 ## Record specific containers
 
 Without `containers`, a recording records all containers of the selected
-pods. To record only some of them, list their names, like
+pods. To record only some of them, list their names, as
 [`profilerecording-seccomp-bpf-specific-container.yaml`](../examples/profilerecording-seccomp-bpf-specific-container.yaml)
-does for the `nginx` container of a pod which runs `nginx` and `redis`:
+does for the `nginx` container of a pod which runs `nginx` and `redis`, for
+example:
 
 ```yaml
 apiVersion: security-profiles-operator.x-k8s.io/v1

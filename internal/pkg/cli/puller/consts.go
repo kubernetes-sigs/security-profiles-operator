@@ -63,8 +63,9 @@ const (
 	// verify against.
 	FlagTrustedRoot string = "trusted-root"
 
-	// FlagOffline is the flag for verifying without any transparency log
-	// lookup.
+	// FlagOffline is the flag for verifying with the trusted root cached from
+	// TUF instead of refreshing it. The transparency log is never looked up
+	// online, the signatures carry their log entries.
 	FlagOffline string = "offline"
 
 	// flagPlatformsAlias is the alias of FlagPlatform, the flag name of push.

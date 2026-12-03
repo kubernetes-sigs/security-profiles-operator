@@ -364,32 +364,47 @@ func sortBindings(bindings []profilebindingapi.ProfileBinding) []*profilebinding
 	return res
 }
 
-// conflict records that the binding was not applied, because an older binding
-// of the same profile kind already binds a different profile, and returns a
-// warning for the admission response. An empty container means the pod level.
-func (p *podBinder) conflict(
-	pb, winner *profilebindingapi.ProfileBinding, podName, container string,
-) string {
-	target := "pod " + podName
-	if container != "" {
-		target = fmt.Sprintf("container %s of pod %s", container, podName)
+// warn adds the warning to the admission response and records it as event of
+// the binding, unless an earlier invocation of the webhook recorded it
+// already, see eventRecorded. The API server drops identical warnings of one
+// admission request, so the warnings are always added.
+func (p *podBinder) warn(
+	state *bindState, binding *profilebindingapi.ProfileBinding, applied, reason, msg string,
+) {
+	p.log.Info(msg)
+
+	state.warnings = append(state.warnings, msg)
+
+	if !state.eventRecorded(applied) {
+		p.record.Eventf(
+			binding, nil, corev1.EventTypeWarning, reason, util.EventActionMutate, "%s", msg,
+		)
+	}
+}
+
+// reportConflicts reports the bindings which were not applied, because an
+// older binding of the same profile kind already binds a different profile.
+// An empty container means the pod level.
+func (p *podBinder) reportConflicts(state *bindState) {
+	for _, c := range state.conflicts {
+		target := "pod " + state.podName
+		if c.container != "" {
+			target = fmt.Sprintf("container %s of pod %s", c.container, state.podName)
+		}
+
+		// An earlier invocation reported the conflict when it applied the
+		// winner.
+		p.warn(state, c.binding, c.winner.Name, reasonBindingConflict, fmt.Sprintf(
+			"profile binding %s was not applied to %s, because the older binding %s already binds %s %s",
+			c.binding.Name,
+			target,
+			c.winner.Name,
+			c.winner.Spec.ProfileRef.Kind,
+			c.winner.Spec.ProfileRef.Name,
+		))
 	}
 
-	msg := fmt.Sprintf(
-		"profile binding %s was not applied to %s, because the older binding %s already binds %s %s",
-		pb.Name,
-		target,
-		winner.Name,
-		winner.Spec.ProfileRef.Kind,
-		winner.Spec.ProfileRef.Name,
-	)
-
-	p.log.Info(msg)
-	p.record.Eventf(
-		pb, nil, corev1.EventTypeWarning, reasonBindingConflict, util.EventActionMutate, "%s", msg,
-	)
-
-	return msg
+	state.conflicts = nil
 }
 
 // appliedBindings returns the bindings which the annotation of the pod lists.
@@ -521,6 +536,10 @@ func (p *podBinder) updatePod(
 
 	state := newBindState(podName, ctrs)
 
+	if !isEphemeral {
+		state.recorded = appliedBindings(pod)
+	}
+
 	// uninstalled are the bindings to profiles without status, to partial
 	// profiles or to profiles which get removed from the nodes, which reject
 	// the pod if they get applied to it.
@@ -548,6 +567,8 @@ func (p *podBinder) updatePod(
 			errors.Is(err, errProfDeleted):
 			uninstalled = append(uninstalled, uninstalledBinding{binding: pb, err: err})
 		case err != nil:
+			p.reportConflicts(state)
+
 			return pod, state.warnings, lookupFailed(state, uninstalled, err)
 		}
 
@@ -579,23 +600,15 @@ func (p *podBinder) updatePod(
 		}
 	}
 
+	p.reportConflicts(state)
+
 	if denied := deniedUninstalled(state, uninstalled); denied != nil {
 		return pod, state.warnings, denied
 	}
 
 	p.warnRecordedElsewhere(state, req.Namespace)
-
-	// A reinvocation of the webhook sees the bindings which the earlier
-	// invocation applied, which already warned about them. The annotation of
-	// a pod which gets ephemeral containers lists the bindings of its
-	// creation instead.
-	warned := sets.New[string]()
-	if !isEphemeral {
-		warned = appliedBindings(pod)
-	}
-
-	p.warnPrivilegedSeccomp(state, ctrs, warned)
-	p.warnDisabledProfiles(state, warned)
+	p.warnPrivilegedSeccomp(state, ctrs)
+	p.warnDisabledProfiles(state)
 
 	// The ephemeralcontainers subresource only accepts changes to the
 	// ephemeral containers, so the annotations are only changed on creation.
@@ -742,8 +755,35 @@ type bindState struct {
 	// disabledProfile.
 	disabled []*profilebindingapi.ProfileBinding
 
+	// conflicts are the bindings which lost against older ones, reported
+	// once the bindings got applied, see reportConflicts.
+	conflicts []bindingConflict
+
+	// recorded are the names of the bindings whose events an earlier
+	// invocation of the webhook recorded already, see eventRecorded.
+	recorded sets.Set[string]
+
 	warnings   []string
 	podChanged bool
+}
+
+// bindingConflict is a binding which was not applied to a container, or to
+// the pod if the container is empty, because an older one won.
+type bindingConflict struct {
+	binding, winner *profilebindingapi.ProfileBinding
+	container       string
+}
+
+// eventRecorded returns true if an earlier invocation of the webhook for the
+// same request recorded the events of the applied binding already. The API
+// server invokes the webhook again if a later webhook changed the pod, see
+// IfNeededReinvocationPolicy. The annotation of a created pod lists the
+// bindings an earlier invocation applied. A pod author can set it as well,
+// which only hides the events about their own pod. The annotation of a pod
+// which gets ephemeral containers lists the bindings of its creation, so the
+// events of those requests are always recorded.
+func (s *bindState) eventRecorded(binding string) bool {
+	return s.recorded.Has(binding)
 }
 
 func newBindState(podName string, ctrs []*corev1.Container) *bindState {
@@ -754,6 +794,7 @@ func newBindState(podName string, ctrs []*corev1.Container) *bindState {
 		wildcardBindings: map[profilebindingapi.ProfileBindingKind]*profilebindingapi.ProfileBinding{},
 		boundBy:          map[profilebindingapi.ProfileBindingKind]map[*corev1.Container]*profilebindingapi.ProfileBinding{},
 		applied:          sets.New[string](),
+		recorded:         sets.New[string](),
 	}
 }
 
@@ -771,7 +812,10 @@ func (p *podBinder) applyBinding(
 	if pb.Spec.Image == profilebindingapi.SelectAllContainersImage {
 		if winner, ok := state.wildcardBindings[profileKind]; ok {
 			if winner.Spec.ProfileRef.Name != pb.Spec.ProfileRef.Name {
-				state.warnings = append(state.warnings, p.conflict(pb, winner, state.podName, ""))
+				state.conflicts = append(
+					state.conflicts,
+					bindingConflict{binding: pb, winner: winner},
+				)
 			}
 
 			return
@@ -790,9 +834,9 @@ func (p *podBinder) applyBinding(
 	for _, c := range state.images[util.NormalizeImage(pb.Spec.Image)] {
 		if winner, ok := state.boundBy[profileKind][c]; ok {
 			if winner.Spec.ProfileRef.Name != pb.Spec.ProfileRef.Name {
-				state.warnings = append(
-					state.warnings, p.conflict(pb, winner, state.podName, c.Name),
-				)
+				state.conflicts = append(state.conflicts, bindingConflict{
+					binding: pb, winner: winner, container: c.Name,
+				})
 			}
 
 			continue
@@ -844,7 +888,7 @@ func (p *podBinder) warnRecordedElsewhere(state *bindState, namespace string) {
 			continue
 		}
 
-		msg := fmt.Sprintf(
+		p.warn(state, r.binding, r.binding.Name, reasonRecordedElsewhere, fmt.Sprintf(
 			"profile binding %s applied %s %s to pod %s, which was recorded in namespace %s "+
 				"instead of %s: verify that it is the intended profile",
 			r.binding.Name,
@@ -853,24 +897,14 @@ func (p *podBinder) warnRecordedElsewhere(state *bindState, namespace string) {
 			state.podName,
 			r.namespace,
 			namespace,
-		)
-
-		p.log.Info(msg)
-		p.record.Eventf(
-			r.binding, nil, corev1.EventTypeWarning, reasonRecordedElsewhere,
-			util.EventActionMutate, "%s", msg,
-		)
-
-		state.warnings = append(state.warnings, msg)
+		))
 	}
 }
 
 // warnPrivilegedSeccomp warns about the seccomp bindings applied to privileged
 // containers, which usually run unconfined, so that the bound profile has no
-// effect on them, unless the bindings got warned about already.
-func (p *podBinder) warnPrivilegedSeccomp(
-	state *bindState, ctrs []*corev1.Container, warned sets.Set[string],
-) {
+// effect on them.
+func (p *podBinder) warnPrivilegedSeccomp(state *bindState, ctrs []*corev1.Container) {
 	kind := profilebindingapi.ProfileBindingKindSeccompProfile
 
 	for _, c := range ctrs {
@@ -884,11 +918,11 @@ func (p *podBinder) warnPrivilegedSeccomp(
 			pb, ok = state.wildcardBindings[kind]
 		}
 
-		if !ok || warned.Has(pb.Name) {
+		if !ok {
 			continue
 		}
 
-		msg := fmt.Sprintf(
+		p.warn(state, pb, pb.Name, reasonPrivilegedContainer, fmt.Sprintf(
 			"profile binding %s applied %s %s to the privileged container %s of pod %s, "+
 				"which usually runs unconfined, so the profile likely has no effect",
 			pb.Name,
@@ -896,15 +930,7 @@ func (p *podBinder) warnPrivilegedSeccomp(
 			pb.Spec.ProfileRef.Name,
 			c.Name,
 			state.podName,
-		)
-
-		p.log.Info(msg)
-		p.record.Eventf(
-			pb, nil, corev1.EventTypeWarning, reasonPrivilegedContainer,
-			util.EventActionMutate, "%s", msg,
-		)
-
-		state.warnings = append(state.warnings, msg)
+		))
 	}
 }
 
@@ -921,31 +947,22 @@ func disabledProfile(bindProfile any) bool {
 }
 
 // warnDisabledProfiles warns about the applied bindings to disabled profiles
-// which no pod uses, see disabledProfile, unless they got warned about
-// already. The pod is not rejected, because the profile may get enabled
-// before the pod gets scheduled.
-func (p *podBinder) warnDisabledProfiles(state *bindState, warned sets.Set[string]) {
+// which no pod uses, see disabledProfile. The pod is not rejected, because the
+// profile may get enabled before the pod gets scheduled.
+func (p *podBinder) warnDisabledProfiles(state *bindState) {
 	for _, pb := range state.disabled {
-		if !state.applied.Has(pb.Name) || warned.Has(pb.Name) {
+		if !state.applied.Has(pb.Name) {
 			continue
 		}
 
-		msg := fmt.Sprintf(
+		p.warn(state, pb, pb.Name, reasonProfileDisabled, fmt.Sprintf(
 			"profile binding %s applied %s %s to pod %s, which is disabled and not installed "+
 				"on the nodes, so the containers fail to start until the profile gets enabled",
 			pb.Name,
 			pb.Spec.ProfileRef.Kind,
 			pb.Spec.ProfileRef.Name,
 			state.podName,
-		)
-
-		p.log.Info(msg)
-		p.record.Eventf(
-			pb, nil, corev1.EventTypeWarning, reasonProfileDisabled,
-			util.EventActionMutate, "%s", msg,
-		)
-
-		state.warnings = append(state.warnings, msg)
+		))
 	}
 }
 

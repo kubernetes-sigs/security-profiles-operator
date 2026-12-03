@@ -140,17 +140,6 @@ func mergeFinalizerAndLabel(
 	)
 }
 
-// RemoveFinalizer removes the finalizer from the object if present, see
-// RemoveFinalizers.
-func RemoveFinalizer(
-	ctx context.Context,
-	c client.Client,
-	pol client.Object,
-	finalizer string,
-) error {
-	return RemoveFinalizers(ctx, c, pol, finalizer)
-}
-
 // RemoveFinalizers removes every occurrence of the provided finalizers from
 // the object with a single JSON patch. Empty finalizers are ignored. Like
 // AddFinalizerAndLabel, it overwrites pol with the stored object.
@@ -261,6 +250,13 @@ func nodeNameFits(nodeName string) bool {
 	return len(nodeName)+len(nodeFinalizerSuffix) <= content.DNS1123LabelMaxLength
 }
 
+// IsNodeFinalizer returns true if the finalizer is one the daemon of a node
+// adds to a profile, see GetFinalizerNodeString. Node names cannot contain a
+// slash, while qualified finalizers like the one of partial profiles do.
+func IsNodeFinalizer(finalizer string) bool {
+	return strings.HasSuffix(finalizer, nodeFinalizerSuffix) && !strings.Contains(finalizer, "/")
+}
+
 // GetFinalizerNodeString returns the finalizer which the daemon of the node
 // adds to a profile. A node name which does not fit is shortened by hashing
 // it, so that two nodes whose names only differ past the cut do not share a
@@ -272,17 +268,11 @@ func GetFinalizerNodeString(nodeName string) string {
 		return nodeName + nodeFinalizerSuffix
 	}
 
-	hashed, err := hashedName(
+	return withHash(
 		content.DNS1123LabelMaxLength-len(nodeFinalizerSuffix),
 		nodeName[:nodeFinalizerHashPrefixLen],
 		nodeName,
-	)
-	if err != nil {
-		// Cannot happen: the prefix leaves room for the hash.
-		return GetLegacyFinalizerNodeString(nodeName)
-	}
-
-	return hashed + nodeFinalizerSuffix
+	) + nodeFinalizerSuffix
 }
 
 // GetLegacyFinalizerNodeString returns the finalizer which earlier releases

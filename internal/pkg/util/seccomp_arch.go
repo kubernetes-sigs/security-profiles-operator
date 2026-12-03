@@ -30,6 +30,7 @@ var goArchToSeccompArch = map[string]seccompprofile.Arch{
 	"amd64p32":    "SCMP_ARCH_X32",
 	"arm":         "SCMP_ARCH_ARM",
 	"arm64":       "SCMP_ARCH_AARCH64",
+	"loong64":     "SCMP_ARCH_LOONGARCH64",
 	"mips":        "SCMP_ARCH_MIPS",
 	"mips64":      "SCMP_ARCH_MIPS64",
 	"mips64le":    "SCMP_ARCH_MIPSEL64",
@@ -39,6 +40,7 @@ var goArchToSeccompArch = map[string]seccompprofile.Arch{
 	"ppc":         "SCMP_ARCH_PPC",
 	"ppc64":       "SCMP_ARCH_PPC64",
 	"ppc64le":     "SCMP_ARCH_PPC64LE",
+	"riscv64":     "SCMP_ARCH_RISCV64",
 	"s390":        "SCMP_ARCH_S390",
 	"s390x":       "SCMP_ARCH_S390X",
 }

@@ -18,6 +18,7 @@ package command
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -463,6 +464,25 @@ func TestExitCode(t *testing.T) {
 
 	_, exited := ExitCode(errTest)
 	require.False(t, exited)
+}
+
+// TestHideExitStatus verifies that a failed lookup command does not pass its
+// exit status on as the one of the command spoc runs.
+func TestHideExitStatus(t *testing.T) {
+	t.Parallel()
+
+	err := exec.CommandContext(t.Context(), "sh", "-c", "exit 2").Run()
+	_, exited := ExitCode(fmt.Errorf("lookup: %w", err))
+	require.True(t, exited)
+
+	hidden := hideExitStatus(err)
+	require.EqualError(t, hidden, err.Error())
+
+	_, exited = ExitCode(fmt.Errorf("lookup: %w", hidden))
+	require.False(t, exited)
+
+	require.NoError(t, hideExitStatus(nil))
+	require.Equal(t, errTest, hideExitStatus(errTest))
 }
 
 // TestRunDropsSudoPrivileges verifies that the command runs as the user who

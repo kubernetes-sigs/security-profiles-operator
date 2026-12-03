@@ -33,3 +33,17 @@ func TestRegistryReference(t *testing.T) {
 		require.Equal(t, want, RegistryReference(arg), arg)
 	}
 }
+
+func TestLooksLikeFlag(t *testing.T) {
+	t.Parallel()
+
+	for arg, want := range map[string]bool{
+		"--check":      true,
+		"-o":           true,
+		"-":            false,
+		"profile.yaml": false,
+		"":             false,
+	} {
+		require.Equal(t, want, LooksLikeFlag(arg), arg)
+	}
+}

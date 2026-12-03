@@ -1050,10 +1050,10 @@ func TestReconcileDeletingProfileNotFound(t *testing.T) {
 func TestIsNodeFinalizer(t *testing.T) {
 	t.Parallel()
 
-	require.True(t, isNodeFinalizer(util.GetFinalizerNodeString("worker-1")))
-	require.False(t, isNodeFinalizer(util.HasActivePodsFinalizerString))
-	require.False(t, isNodeFinalizer("spo.x-k8s.io/partial-profile-finalizer"))
-	require.False(t, isNodeFinalizer("example.com/foo-deleted"))
+	require.True(t, util.IsNodeFinalizer(util.GetFinalizerNodeString("worker-1")))
+	require.False(t, util.IsNodeFinalizer(util.HasActivePodsFinalizerString))
+	require.False(t, util.IsNodeFinalizer("spo.x-k8s.io/partial-profile-finalizer"))
+	require.False(t, util.IsNodeFinalizer("example.com/foo-deleted"))
 }
 
 func spodPod(node string) *corev1.Pod {

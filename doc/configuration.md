@@ -436,7 +436,8 @@ kubectl -n security-profiles-operator patch spod spod --type merge -p \
 The Helm chart sets them through the `daemon.tolerations` and `daemon.affinity`
 values. Without `tolerations`, the daemon tolerates the `NoSchedule` taints of
 control plane nodes and the `NoExecute` taint of nodes which are not ready. An
-empty list tolerates no taint.
+empty list tolerates no taint. While the daemon matches no node, the SPOD is not
+`Running` and gets a `NoDaemonScheduled` warning event.
 
 The webhook deployment uses the `scheduling.tolerations` of the SPOD as well,
 unless `webhook.tolerations` sets its own list:
@@ -565,6 +566,12 @@ well, on top of the `webhook.options` of the SPOD, so that pods in other
 namespaces get neither bound profiles nor recording profiles. A
 [static webhook configuration](#configure-the-webhooks) is left alone, restrict
 its namespace selectors yourself.
+
+The pods in other namespaces do not protect the profiles they use from
+deletion either, because the operator does not watch them: deleting such a
+profile removes it from the nodes, and their containers fail to start after a
+restart. Only use the profiles in the watched namespaces, or keep the ones used
+elsewhere until no pod uses them anymore.
 
 ### Restrict the operator with the release manifests
 
@@ -732,8 +739,10 @@ The webhook configuration and its related resources can also be deployed
 statically, for example by using the `deploy/webhook-operator.yaml` manifest,
 which runs the operator with `--webhook=false`. In this case, the operator sets
 `webhook.staticConfig` to `true` in the SPOD it creates, and does not create or
-update the webhook configuration and its related resources, so
-`webhook.options` do not apply either. Its MutatingWebhookConfiguration only
+update the webhook configuration and its related resources, like the
+`webhook-cert` certificate, so `webhook.options` do not apply either. With
+cert-manager, it still manages the `metrics-cert` certificate and the
+`selfsigned-issuer` it uses. Its MutatingWebhookConfiguration only
 registers the `binding.spo.io` and `recording.spo.io` webhooks. The
 `execmetadata.spo.io` and `nodedebuggingpod.spo.io` webhooks of the JSON
 enricher below are not part of it, add them to the static configuration to use

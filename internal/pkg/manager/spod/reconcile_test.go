@@ -30,6 +30,7 @@ import (
 	"time"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	certmanagermetav1 "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/stretchr/testify/require"
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
@@ -124,9 +125,10 @@ func newReconcileTest(
 	}, cl, recorder
 }
 
-// webhookRolloutClient stands in for the Deployment controller: the webhook
-// Deployment which has no status yet reads as rolled out. Tests which set a
-// status get it as it is.
+// webhookRolloutClient stands in for the Deployment and DaemonSet
+// controllers: the webhook Deployment and the SPOd DaemonSet which have no
+// status yet read as rolled out, the DaemonSet with a pod on one node. Tests
+// which set a status get it as it is.
 type webhookRolloutClient struct {
 	client.Client
 }
@@ -136,6 +138,18 @@ func (c webhookRolloutClient) Get(
 ) error {
 	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
 		return err
+	}
+
+	if ds, ok := obj.(*appsv1.DaemonSet); ok && ds.Name == config.SPOdName &&
+		reflect.DeepEqual(ds.Status, appsv1.DaemonSetStatus{}) {
+		ds.Status = appsv1.DaemonSetStatus{
+			ObservedGeneration:     ds.Generation,
+			DesiredNumberScheduled: 1,
+			CurrentNumberScheduled: 1,
+			UpdatedNumberScheduled: 1,
+			NumberAvailable:        1,
+			NumberReady:            1,
+		}
 	}
 
 	if d, ok := obj.(*appsv1.Deployment); ok && d.Name == bindata.WebhookName &&
@@ -462,6 +476,63 @@ func TestReconcileAdmissionPolicyFollowsStaticWebhook(t *testing.T) {
 	})
 }
 
+// A static webhook configuration comes with its own certificate, which the
+// operator neither creates nor changes, while it still manages the metrics
+// certificate and the issuer the metrics certificate uses.
+func TestReconcileStaticWebhookKeepsWebhookCert(t *testing.T) {
+	t.Parallel()
+
+	spod := testSPOD()
+	spod.Spec.Webhook.StaticConfig = new(true)
+
+	//nolint:gosec // the name of the secret of a test certificate
+	ownCert := &certmanagerv1.Certificate{
+		ObjectMeta: metav1.ObjectMeta{Name: "webhook-cert", Namespace: testNamespace},
+		Spec: certmanagerv1.CertificateSpec{
+			IssuerRef: certmanagermetav1.IssuerReference{
+				Name: "own-issuer",
+				Kind: "ClusterIssuer",
+			},
+			SecretName: "webhook-server-cert",
+			DNSNames:   []string{"own.example.com"},
+		},
+	}
+
+	r, cl, _ := newReconcileTest(t, spod, &interceptor.Funcs{}, ownCert)
+	reconcileUntilRunning(t, r, cl)
+
+	// The update path restores missing resources as well.
+	reconcileSPOD(t, r)
+
+	cert := &certmanagerv1.Certificate{}
+	require.NoError(t, cl.Get(t.Context(), client.ObjectKeyFromObject(ownCert), cert))
+	require.Equal(t, ownCert.Spec.IssuerRef, cert.Spec.IssuerRef)
+	require.Equal(t, ownCert.Spec.DNSNames, cert.Spec.DNSNames)
+
+	require.NoError(t, cl.Get(
+		t.Context(),
+		client.ObjectKey{
+			Name:      "metrics-cert",
+			Namespace: testNamespace,
+		},
+		&certmanagerv1.Certificate{},
+	))
+	require.NoError(t, cl.Get(
+		t.Context(),
+		client.ObjectKey{
+			Name:      "selfsigned-issuer",
+			Namespace: testNamespace,
+		},
+		&certmanagerv1.Issuer{},
+	))
+
+	// A deleted webhook certificate stays deleted.
+	require.NoError(t, cl.Delete(t.Context(), cert))
+	reconcileSPOD(t, r)
+	require.True(t, apierrors.IsNotFound(
+		cl.Get(t.Context(), client.ObjectKeyFromObject(ownCert), &certmanagerv1.Certificate{})))
+}
+
 // The reconciliation creates the spod admission policies, which nothing
 // watches, so it repeats after bindata.SpodPolicyResync.
 func TestReconcileAppliesSpodAdmissionPolicies(t *testing.T) {
@@ -657,6 +728,27 @@ func TestReconcileMissingSPOD(t *testing.T) {
 	require.Empty(t, svcs.Items)
 }
 
+// The garbage collector deletes the operands of a SPOD which is being
+// deleted, and those deletions must not recreate them.
+func TestReconcileDeletingSPOD(t *testing.T) {
+	t.Parallel()
+
+	spod := testSPOD()
+	spod.Status.StatePending()
+	spod.Finalizers = []string{"foregroundDeletion"}
+	spod.DeletionTimestamp = new(metav1.Now())
+
+	r, cl, _ := newReconcileTest(t, spod, &interceptor.Funcs{})
+	reconcileSPOD(t, r)
+
+	require.True(t, apierrors.IsNotFound(cl.Get(t.Context(), types.NamespacedName{
+		Name: config.SPOdName, Namespace: testNamespace,
+	}, &appsv1.DaemonSet{})))
+	require.True(t, apierrors.IsNotFound(cl.Get(t.Context(), types.NamespacedName{
+		Name: bindata.WebhookName, Namespace: testNamespace,
+	}, &appsv1.Deployment{})))
+}
+
 func TestServesAdmissionPolicies(t *testing.T) {
 	t.Parallel()
 
@@ -752,6 +844,82 @@ func TestReconcileRunningFollowsRollout(t *testing.T) {
 	setDaemonSetStatus(t, cl, rolledOut)
 	reconcileSPOD(t, r)
 	require.Equal(t, spodapi.SPODStateRunning, spodState(t, cl))
+}
+
+// drainEvents returns the events the recorder got so far.
+func drainEvents(recorder *events.FakeRecorder) []string {
+	var got []string
+
+	for {
+		select {
+		case e := <-recorder.Events:
+			got = append(got, e)
+		default:
+			return got
+		}
+	}
+}
+
+// Without a node which runs the daemon, no profile gets installed, so the
+// SPOD is not running then, for example because its scheduling settings match
+// no node.
+func TestReconcileNotRunningWithoutScheduledDaemon(t *testing.T) {
+	t.Parallel()
+
+	spod := testSPOD()
+	spod.Status.StatePending()
+
+	r, cl, recorder := newReconcileTest(t, spod, &interceptor.Funcs{})
+	reconcileUntilRunning(t, r, cl)
+
+	// The DaemonSet controller observed the spec, but no node matches.
+	noNode := appsv1.DaemonSetStatus{ObservedGeneration: 1}
+	ds := &appsv1.DaemonSet{}
+	require.NoError(t, cl.Get(t.Context(), types.NamespacedName{
+		Name: config.SPOdName, Namespace: testNamespace,
+	}, ds))
+	ds.Status = noNode
+	require.NoError(t, cl.Status().Update(t.Context(), ds))
+
+	noDaemonEvents := func() int {
+		count := 0
+
+		for _, e := range drainEvents(recorder) {
+			if strings.Contains(e, reasonNoDaemonScheduled) {
+				count++
+			}
+		}
+
+		return count
+	}
+
+	reconcileSPOD(t, r)
+	require.Equal(t, spodapi.SPODStateUpdating, spodState(t, cl))
+	require.Equal(t, 1, noDaemonEvents())
+
+	// The event is not repeated by every reconcile.
+	reconcileSPOD(t, r)
+	require.Zero(t, noDaemonEvents())
+
+	scheduled := appsv1.DaemonSetStatus{
+		DesiredNumberScheduled: 1,
+		UpdatedNumberScheduled: 1,
+		NumberAvailable:        1,
+		NumberReady:            1,
+	}
+	setDaemonSetStatus(t, cl, scheduled)
+	reconcileSPOD(t, r)
+	require.Equal(t, spodapi.SPODStateRunning, spodState(t, cl))
+
+	// Losing the nodes again gets reported again.
+	require.NoError(t, cl.Get(t.Context(), types.NamespacedName{
+		Name: config.SPOdName, Namespace: testNamespace,
+	}, ds))
+	ds.Status = noNode
+	require.NoError(t, cl.Status().Update(t.Context(), ds))
+
+	reconcileSPOD(t, r)
+	require.Equal(t, 1, noDaemonEvents())
 }
 
 // The managed webhook fails closed, so the SPOD is only running while the
@@ -909,9 +1077,42 @@ func TestReconcileResyncsServiceMonitorWithoutAdmissionPolicies(t *testing.T) {
 		t.Run(fmt.Sprintf("update=%v", update), func(t *testing.T) {
 			t.Parallel()
 
-			r, cl, _ := newReconcileTest(t, testSPOD(), &interceptor.Funcs{})
+			// The ServiceMonitor API is missing until it gets installed
+			// below.
+			var installed atomic.Bool
+
+			missingAPI := func(obj client.Object) error {
+				if _, ok := obj.(*monitoringv1.ServiceMonitor); ok && !installed.Load() {
+					return &meta.NoKindMatchError{GroupKind: schema.GroupKind{
+						Group: monitoringv1.SchemeGroupVersion.Group, Kind: "ServiceMonitor",
+					}}
+				}
+
+				return nil
+			}
+
+			r, cl, _ := newReconcileTest(t, testSPOD(), &interceptor.Funcs{
+				Create: func(
+					ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption,
+				) error {
+					if err := missingAPI(obj); err != nil {
+						return err
+					}
+
+					return c.Create(ctx, obj, opts...)
+				},
+				Patch: func(
+					ctx context.Context, c client.WithWatch, obj client.Object,
+					patch client.Patch, opts ...client.PatchOption,
+				) error {
+					if err := missingAPI(obj); err != nil {
+						return err
+					}
+
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			})
 			r.skipAdmissionPolicies = true
-			r.serviceMonitorMissing.Store(time.Now().UnixNano())
 
 			reconcileUntilRunning(t, r, cl)
 
@@ -919,12 +1120,8 @@ func TestReconcileResyncsServiceMonitorWithoutAdmissionPolicies(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, res)
 
-			// The creation of the SPOD created the ServiceMonitor already,
-			// so it gets deleted to tell whether the reconciliation writes
-			// it.
 			monitor := &monitoringv1.ServiceMonitor{}
-			require.NoError(t, cl.Get(t.Context(), monitorKey, monitor))
-			require.NoError(t, cl.Delete(t.Context(), monitor))
+			require.True(t, apierrors.IsNotFound(cl.Get(t.Context(), monitorKey, monitor)))
 
 			if update {
 				spod := &spodapi.SecurityProfilesOperatorDaemon{}
@@ -934,6 +1131,7 @@ func TestReconcileResyncsServiceMonitorWithoutAdmissionPolicies(t *testing.T) {
 			}
 
 			// What serviceMonitorWatcher does once the API is served.
+			installed.Store(true)
 			r.serviceMonitorMissing.Store(0)
 
 			res, err = r.Reconcile(t.Context(), request)
@@ -1011,26 +1209,26 @@ func TestEnsureServiceMonitorRetriesMissingAPI(t *testing.T) {
 		Name: "monitor", Namespace: testNamespace,
 	}}
 
-	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor))
+	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor, false))
 	require.Zero(t, r.serviceMonitorSynced.Load())
 	require.Equal(t, 1, patches)
 
 	installed = true
 
 	// The missing API is only retried once serviceMonitorRetry passed.
-	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor))
+	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor, false))
 	require.Equal(t, 1, patches)
 
 	r.serviceMonitorMissing.Store(time.Now().Add(-serviceMonitorRetry).UnixNano())
 
-	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor))
+	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor, false))
 	require.Equal(t, 2, patches)
 	require.NotZero(t, r.serviceMonitorSynced.Load())
 	require.NoError(t, cl.Get(t.Context(), client.ObjectKeyFromObject(monitor), monitor))
 
 	// A deleted ServiceMonitor gets created again after the resync.
 	require.NoError(t, cl.Delete(t.Context(), monitor))
-	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor.DeepCopy()))
+	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor.DeepCopy(), false))
 	require.Equal(t, 2, patches)
 
 	r.serviceMonitorSynced.Store(time.Now().Add(-serviceMonitorResync).UnixNano())
@@ -1038,7 +1236,7 @@ func TestEnsureServiceMonitorRetriesMissingAPI(t *testing.T) {
 	monitor = &monitoringv1.ServiceMonitor{ObjectMeta: metav1.ObjectMeta{
 		Name: "monitor", Namespace: testNamespace,
 	}}
-	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor))
+	require.NoError(t, r.ensureServiceMonitor(t.Context(), monitor, false))
 	require.Equal(t, 3, patches)
 	require.NoError(t, cl.Get(t.Context(), client.ObjectKeyFromObject(monitor), monitor))
 }

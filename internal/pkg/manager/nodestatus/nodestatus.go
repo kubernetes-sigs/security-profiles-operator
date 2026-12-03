@@ -55,10 +55,6 @@ import (
 const (
 	reconcileTimeout = 1 * time.Minute
 	dsWait           = 30 * time.Second
-
-	// nodeFinalizerSuffix is the suffix of the finalizers which the daemon of
-	// a node adds to the profiles, see util.GetFinalizerNodeString.
-	nodeFinalizerSuffix = "-deleted"
 )
 
 var (
@@ -916,14 +912,6 @@ func (r *StatusReconciler) removeNodeFinalizers(
 	return nil
 }
 
-// isNodeFinalizer returns true if the finalizer is one the daemon of a node
-// adds to a profile, see util.GetFinalizerNodeString. Node names cannot
-// contain a slash, while qualified finalizers like the one of partial
-// profiles do.
-func isNodeFinalizer(finalizer string) bool {
-	return strings.HasSuffix(finalizer, nodeFinalizerSuffix) && !strings.Contains(finalizer, "/")
-}
-
 // nodeNames returns the names of all nodes of the cluster. The nodes are
 // listed as metadata only, which shares the informer of the other controllers
 // instead of caching the full node objects a second time.
@@ -1001,7 +989,7 @@ func deletedNodeFinalizers(prof client.Object, nodeNames []string) []string {
 	var stale []string
 
 	for _, finalizer := range prof.GetFinalizers() {
-		if isNodeFinalizer(finalizer) && !existing[finalizer] {
+		if util.IsNodeFinalizer(finalizer) && !existing[finalizer] {
 			stale = append(stale, finalizer)
 		}
 	}
@@ -1204,7 +1192,7 @@ func (r *StatusReconciler) reconcileDeletingProfile(
 
 	// Check again once the DaemonSet settled. The daemons of the remaining
 	// nodes remove their finalizers on their own.
-	if !settled && slices.ContainsFunc(prof.GetFinalizers(), isNodeFinalizer) {
+	if !settled && slices.ContainsFunc(prof.GetFinalizers(), util.IsNodeFinalizer) {
 		return reconcile.Result{RequeueAfter: dsWait}, nil
 	}
 

@@ -1,5 +1,6 @@
-# This is the namespaced deployment, which only reconciles the profiles,
-# bindings and recordings of the namespace RESTRICT_TO_NAMESPACE names.
+# This is the namespaced deployment, which only reconciles the bindings and
+# recordings, and watches the pods, of the namespace RESTRICT_TO_NAMESPACE
+# names. The profiles are cluster scoped and reconciled as usual.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

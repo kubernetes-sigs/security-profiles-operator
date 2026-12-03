@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -555,15 +556,78 @@ func withPublicKeyPEM(
 		return nil, fmt.Errorf("decode public key: %w", err)
 	}
 
-	verifier, err := signature.LoadVerifier(publicKey, crypto.SHA256)
+	verifier, err := keyVerifier(publicKey)
 	if err != nil {
-		return nil, fmt.Errorf("load public key: %w", err)
+		return nil, err
 	}
 
 	return &keyTrustedMaterial{
 		TrustedMaterial: material,
 		key:             root.NewExpiringKey(verifier, time.Time{}, time.Time{}),
 	}, nil
+}
+
+// keyVerifier returns the verifier of signatures made with the public key.
+// cosign v3 hashes with the default algorithm of the key, SHA384 for P-384
+// and SHA512 for P-521 keys, while cosign v2 and its legacy signatures used
+// SHA256 for every key, so both are accepted.
+func keyVerifier(publicKey crypto.PublicKey) (signature.Verifier, error) {
+	fallback, err := signature.LoadVerifier(publicKey, crypto.SHA256)
+	if err != nil {
+		return nil, fmt.Errorf("load public key: %w", err)
+	}
+
+	// A key without a default algorithm, a default hash of SHA256, or none
+	// because the algorithm signs the message itself, like ed25519, keeps
+	// the verifier of LoadVerifier alone.
+	details, err := signature.GetDefaultAlgorithmDetails(publicKey)
+	if hash := details.GetHashType(); err == nil && hash != crypto.SHA256 && hash != 0 {
+		verifier, err := signature.LoadVerifierFromAlgorithmDetails(publicKey, details)
+		if err != nil {
+			return nil, fmt.Errorf("load public key: %w", err)
+		}
+
+		return &compatVerifier{Verifier: verifier, fallback: fallback}, nil
+	}
+
+	return fallback, nil
+}
+
+// compatVerifier verifies signatures with the default algorithm of a key and
+// falls back to SHA256, which cosign v2 used for every key.
+type compatVerifier struct {
+	signature.Verifier
+
+	fallback signature.Verifier
+}
+
+func (c *compatVerifier) VerifySignature(
+	sig, message io.Reader, opts ...signature.VerifyOption,
+) error {
+	sigBytes, err := io.ReadAll(sig)
+	if err != nil {
+		return fmt.Errorf("read signature: %w", err)
+	}
+
+	var msgBytes []byte
+	if message != nil {
+		if msgBytes, err = io.ReadAll(message); err != nil {
+			return fmt.Errorf("read message: %w", err)
+		}
+	}
+
+	err = c.Verifier.VerifySignature(bytes.NewReader(sigBytes), bytes.NewReader(msgBytes), opts...)
+	if err == nil {
+		return nil
+	}
+
+	if fallbackErr := c.fallback.VerifySignature(
+		bytes.NewReader(sigBytes), bytes.NewReader(msgBytes), opts...,
+	); fallbackErr != nil {
+		return errors.Join(err, fallbackErr)
+	}
+
+	return nil
 }
 
 // keyTrustedMaterial is trusted material which verifies key signatures with

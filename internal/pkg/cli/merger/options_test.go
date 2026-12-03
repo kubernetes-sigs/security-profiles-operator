@@ -18,6 +18,8 @@ package merger
 
 import (
 	"flag"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,6 +45,35 @@ func TestFromContext(t *testing.T) {
 				t.Helper()
 
 				require.NoError(t, err)
+			},
+		},
+		{
+			name: "failure: flag after the profiles",
+			prepare: func(t *testing.T, set *flag.FlagSet) {
+				t.Helper()
+
+				require.NoError(t, set.Parse([]string{"foo.yaml", "--check"}))
+			},
+			assert: func(t *testing.T, err error) {
+				t.Helper()
+
+				require.ErrorContains(t, err, "profile --check does not exist")
+				require.ErrorContains(t, err, "flags have to come before")
+			},
+		},
+		{
+			name: "failure: other error of a flag after the profiles",
+			prepare: func(t *testing.T, set *flag.FlagSet) {
+				t.Helper()
+
+				// The name is too long for the file system.
+				require.NoError(t, set.Parse([]string{"foo.yaml", "--" + strings.Repeat("x", 300)}))
+			},
+			assert: func(t *testing.T, err error) {
+				t.Helper()
+
+				require.ErrorIs(t, err, syscall.ENAMETOOLONG)
+				require.NotContains(t, err.Error(), "does not exist")
 			},
 		},
 		{

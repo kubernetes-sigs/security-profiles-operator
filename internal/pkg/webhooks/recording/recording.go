@@ -19,6 +19,7 @@ package recording
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -149,6 +150,14 @@ func (p *podSeccompRecorder) Handle(
 	// which set them.
 	claimed := map[string]string{}
 
+	// The API server invokes the webhook again if a later webhook changed
+	// the pod. The recording annotations which the pod has before this
+	// invocation tell the containers which an earlier one recorded already,
+	// which recorded their events already. A pod author can set them as
+	// well, which only hides the events about their own pod. The warnings
+	// are always returned, the API server drops identical ones.
+	original := maps.Clone(pod.GetAnnotations())
+
 	// bound are the containers which bindings bind, which only get listed
 	// once a logs recording selects the pod. The log enricher profile only
 	// gets looked up once a logs seccomp recording selects the pod.
@@ -234,7 +243,7 @@ func (p *podSeccompRecorder) Handle(
 				continue
 			}
 
-			skipped, err := p.updatePod(pod, podName, &item, claimed, bound)
+			skipped, err := p.updatePod(pod, podName, &item, claimed, bound, original)
 			if err != nil {
 				return admission.Errored(http.StatusInternalServerError, err)
 			}
@@ -245,7 +254,7 @@ func (p *podSeccompRecorder) Handle(
 
 			// The recording name is the value of the recording label of the
 			// recorded profiles.
-			p.warnEventIfNameTooLong(&item)
+			p.warnNameTooLongOnce(&item, pod, original)
 		}
 	}
 
@@ -527,6 +536,7 @@ func (p *podSeccompRecorder) updatePod(
 	profileRecording *profilerecordingapi.ProfileRecording,
 	claimed map[string]string,
 	bound boundContainers,
+	original map[string]string,
 ) ([]string, error) {
 	var warnings []string
 
@@ -560,6 +570,11 @@ func (p *podSeccompRecorder) updatePod(
 			p.log.Info("container is recorded by another recording already",
 				"pod", podName, "container", ctr.Name, "recording", owner)
 
+			// An earlier invocation recorded the container already.
+			if isRecordingAnnotationValue(original[key], owner, ctr.Name) {
+				continue
+			}
+
 			p.record.Eventf(
 				profileRecording,
 				nil,
@@ -576,8 +591,11 @@ func (p *podSeccompRecorder) updatePod(
 		claimed[key] = profileRecording.Name
 
 		// Container security contexts are immutable after creation, so they
-		// are only set here, on CREATE.
-		p.warnEventIfContainerPrivileged(profileRecording, ctr, podName)
+		// are only set here, on CREATE. An earlier invocation which recorded
+		// the container warned already.
+		if !isRecordingAnnotationValue(original[key], profileRecording.Name, ctr.Name) {
+			p.warnEventIfContainerPrivileged(profileRecording, ctr, podName)
+		}
 
 		p.updateSecurityContext(ctr, profileRecording)
 
@@ -722,6 +740,20 @@ func restoreRecordingAnnotations(pod, oldPod *corev1.Pod) bool {
 	}
 
 	return changed
+}
+
+// recordedBefore returns true if the annotations record one of the containers
+// for the recording, which an earlier invocation of the webhook set.
+func recordedBefore(
+	annotations map[string]string,
+	pr *profilerecordingapi.ProfileRecording,
+	ctrs []*corev1.Container,
+) bool {
+	return slices.ContainsFunc(ctrs, func(c *corev1.Container) bool {
+		key, _, err := pr.CtrAnnotation(c.Name)
+
+		return err == nil && isRecordingAnnotationValue(annotations[key], pr.Name, c.Name)
+	})
 }
 
 // isRecordingAnnotationValue returns true if the annotation value has the
@@ -870,6 +902,19 @@ func (p *podSeccompRecorder) warnEventIfContainerPrivileged(
 		ctr.Name,
 		podName,
 	)
+}
+
+// warnNameTooLongOnce warns about the recording name like
+// warnEventIfNameTooLong, unless an earlier invocation of the webhook for the
+// pod did already, which recorded one of its containers.
+func (p *podSeccompRecorder) warnNameTooLongOnce(
+	profileRecording *profilerecordingapi.ProfileRecording,
+	pod *corev1.Pod,
+	original map[string]string,
+) {
+	if !recordedBefore(original, profileRecording, util.PodContainers(pod)) {
+		p.warnEventIfNameTooLong(profileRecording)
+	}
 }
 
 // warnEventIfNameTooLong warns the user if the name of the profile recording

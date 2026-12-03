@@ -19,6 +19,7 @@ package recorder
 import (
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/urfave/cli/v2"
@@ -113,7 +114,16 @@ func FromContext(ctx *cli.Context) (*Options, error) {
 	}
 
 	if ctx.Bool(FlagNoBaseSyscalls) {
+		if ctx.IsSet(FlagBaseSyscalls) {
+			log.Printf("Ignoring --%s, --%s takes precedence", FlagBaseSyscalls, FlagNoBaseSyscalls)
+		}
+
 		options.baseSyscalls = nil
+	}
+
+	if ctx.IsSet(FlagBaseSyscalls) &&
+		(options.typ == TypeApparmor || options.typ == TypeRawAppArmor) {
+		log.Printf("Ignoring --%s, it only applies to seccomp profiles", FlagBaseSyscalls)
 	}
 
 	options.noProcStart = ctx.Bool(FlagNoProcStart)

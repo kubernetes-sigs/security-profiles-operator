@@ -33,6 +33,8 @@ func TestGoArchToSeccompArch(t *testing.T) {
 		"arm64":   "SCMP_ARCH_AARCH64",
 		"ppc64le": "SCMP_ARCH_PPC64LE",
 		"s390x":   "SCMP_ARCH_S390X",
+		"riscv64": "SCMP_ARCH_RISCV64",
+		"loong64": "SCMP_ARCH_LOONGARCH64",
 	} {
 		arch, err := GoArchToSeccompArch(goArch)
 		require.NoError(t, err)

@@ -48,8 +48,8 @@ export VERSION=$(gh release view -R kubernetes-sigs/security-profiles-operator -
 ```
 
 v1.1.0 and the releases before it were built in another way and provide less,
-so not every command of this page works for them, see
-[older releases](#older-releases).
+and v1.1.1 lacks some of the attestations, so not every command of this page
+works for them, see [older releases](#older-releases).
 
 ## What a release provides
 
@@ -168,12 +168,12 @@ of the tagged commit and has their digests, and the ones of the bundle and the
 catalog, attested like `spoc`, which gives them SLSA Build L3 provenance as
 well, see
 [GitHub provenance of the container images](#github-provenance-of-the-container-images).
-Images of commits from before the BuildKit image was pinned are not
-reproducible. To rebuild the images of a commit yourself and compare them
-with its staging images, with docker and buildx on a `linux/amd64` machine,
-like Cloud Build and GitHub Actions (the build image is only published for
-it), and Go, which installs `crane` for the throwaway registry the catalog
-gets rendered from:
+Images of commits before the BuildKit image got pinned, which includes
+v1.1.0 and older releases, are not reproducible. To rebuild the images of a
+commit yourself and compare them with its staging images, with docker and
+buildx on a `linux/amd64` machine, like Cloud Build and GitHub Actions (the
+build image is only published for it), and Go, which installs `crane` for the
+throwaway registry the catalog gets rendered from:
 
 ```shell
 git checkout $COMMIT
@@ -677,7 +677,8 @@ commands to verify them.
 
 ## Older releases
 
-v1.1.0 and the releases before it predate most of this page:
+v1.1.0 and the releases before it predate most of this page. v1.1.1 lacks
+the points which name it:
 
 - Their container images have no GitHub provenance, there is no
   `images.intoto.jsonl` and `spoc` is not on `registry.k8s.io`.

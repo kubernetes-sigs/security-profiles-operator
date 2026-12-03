@@ -1812,9 +1812,59 @@ func TestHandleWarnsAboutProfilesRecordedElsewhere(t *testing.T) {
 	require.Contains(t, <-recorder.Events, reasonRecordedElsewhere)
 }
 
+// The API server invokes the webhook again when a later webhook changed the
+// pod. The first invocation applied the winning binding and recorded the
+// event of the conflict, so the reinvocation must not record it again. The
+// warning is returned again, the API server drops identical ones.
+func TestUpdatePodConflictReinvocation(t *testing.T) {
+	t.Parallel()
+
+	bindings := []profilebindingapi.ProfileBinding{
+		seccompBinding("old", "old-profile", "foo", 1),
+		seccompBinding("new", "new-profile", "foo", 2),
+	}
+
+	for _, tc := range []struct {
+		name      string
+		reinvoked bool
+		events    int
+	}{
+		{name: "first invocation", events: 1},
+		{name: "reinvocation", reinvoked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mock := &bindingfakes.FakeImpl{}
+			mock.GetSeccompProfileCalls(localhostSeccompProfiles)
+
+			pod := testPod.DeepCopy()
+			if tc.reinvoked {
+				pod.Annotations = map[string]string{
+					profilebindingapi.AppliedBindingsAnnotation: "old",
+				}
+			}
+
+			recorder := events.NewFakeRecorder(10)
+			binder := newTestBinder(t, mock)
+			binder.record = utils.NewSafeRecorder(recorder)
+
+			_, warnings, resp := binder.updatePod(t.Context(), bindings, &admission.Request{
+				AdmissionRequest: admissionv1.AdmissionRequest{
+					Operation: admissionv1.Create,
+					Object:    rawObject(t, pod),
+				},
+			})
+			require.Nil(t, resp)
+			require.Len(t, warnings, 1)
+			require.Len(t, recorder.Events, tc.events)
+		})
+	}
+}
+
 // Privileged containers usually run unconfined, so a bound seccomp profile
-// likely has no effect on them, which the user gets told about once, not again
-// when the webhook gets reinvoked.
+// likely has no effect on them, which the user gets warned about. The event
+// gets recorded once, not again when the webhook gets reinvoked.
 func TestHandleWarnsAboutPrivilegedSeccompContainers(t *testing.T) {
 	t.Parallel()
 
@@ -1823,11 +1873,13 @@ func TestHandleWarnsAboutPrivilegedSeccompContainers(t *testing.T) {
 		binding   profilebindingapi.ProfileBinding
 		reinvoked bool
 		warnings  int
+		events    int
 	}{
 		{
 			name:     "image binding",
 			binding:  seccompBinding("image", "profile", "foo", 1),
 			warnings: 1,
+			events:   1,
 		},
 		{
 			name: "wildcard binding",
@@ -1835,6 +1887,7 @@ func TestHandleWarnsAboutPrivilegedSeccompContainers(t *testing.T) {
 				"wildcard", "profile", profilebindingapi.SelectAllContainersImage, 1,
 			),
 			warnings: 1,
+			events:   1,
 		},
 		{
 			name:    "image binding of another container",
@@ -1844,6 +1897,7 @@ func TestHandleWarnsAboutPrivilegedSeccompContainers(t *testing.T) {
 			name:      "reinvocation",
 			binding:   seccompBinding("image", "profile", "foo", 1),
 			reinvoked: true,
+			warnings:  1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1886,11 +1940,14 @@ func TestHandleWarnsAboutPrivilegedSeccompContainers(t *testing.T) {
 			})
 			require.True(t, resp.Allowed)
 			require.Len(t, resp.Warnings, tc.warnings)
-			require.Len(t, recorder.Events, tc.warnings)
+			require.Len(t, recorder.Events, tc.events)
 
 			if tc.warnings > 0 {
 				require.Contains(t, resp.Warnings[0], "privileged container privileged")
 				require.Contains(t, resp.Warnings[0], "no effect")
+			}
+
+			if tc.events > 0 {
 				require.Contains(t, <-recorder.Events, reasonPrivilegedContainer)
 			}
 		})

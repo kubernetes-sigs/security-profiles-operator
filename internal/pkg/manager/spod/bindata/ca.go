@@ -206,14 +206,27 @@ func (c *CertManagerResources) Update(ctx context.Context, cl client.Client) err
 	return nil
 }
 
+// WithoutWebhookCert returns the cert-manager resources without the
+// certificate of the webhook, which a static webhook configuration deploys
+// together with the webhook, see SPODWebhookConfig.StaticConfig. The issuer
+// stays, because the metrics certificate uses it.
+func (c *CertManagerResources) WithoutWebhookCert() *CertManagerResources {
+	return &CertManagerResources{issuer: c.issuer, metricsCert: c.metricsCert}
+}
+
 // objects returns the cert-manager resources by name, the issuer of the
 // certificates first.
 func (c *CertManagerResources) objects() iter.Seq2[string, client.Object] {
-	return namedObjects([]namedObject{
+	objects := []namedObject{
 		{"issuer", c.issuer},
 		{"metrics cert", c.metricsCert},
-		{"webhook cert", c.webhookCert},
-	})
+	}
+
+	if c.webhookCert != nil {
+		objects = append(objects, namedObject{"webhook cert", c.webhookCert})
+	}
+
+	return namedObjects(objects)
 }
 
 var issuer = certmanagerv1.Issuer{
