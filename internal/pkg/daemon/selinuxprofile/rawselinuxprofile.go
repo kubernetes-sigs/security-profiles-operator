@@ -62,6 +62,7 @@ func rawSelinuxProfileControllerBuild(b *ctrl.Builder, r *ReconcileSelinux) erro
 			predicate.Or(
 				predicate.GenerationChangedPredicate{},
 				predicate.LabelChangedPredicate{},
+				common.InUseReleasedPredicate,
 				common.ResyncPredicate,
 			),
 		)).

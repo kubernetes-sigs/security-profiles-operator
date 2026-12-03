@@ -46,7 +46,8 @@ const (
 
 	// InUseRetry is the time after which a disabled profile which pods still
 	// use is checked again at the latest, so that it gets removed once they
-	// are gone. The resyncs of the daemon cache usually check it sooner.
+	// are gone. The removal of the in-use finalizer usually reconciles it
+	// sooner, see InUseReleasedPredicate.
 	InUseRetry = time.Minute
 )
 

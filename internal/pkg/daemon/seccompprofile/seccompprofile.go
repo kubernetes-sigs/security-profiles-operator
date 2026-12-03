@@ -311,11 +311,14 @@ func (r *Reconciler) Setup(
 //     restart of the daemon and a sibling profile going away.
 //   - A partial profile being merged, and the status label added by the
 //     node status client, are label changes.
-//   - Everything which waits for a change of the metadata, like pods which
-//     still use a disabled or deleted profile, requeues itself after a delay.
+//   - A disabled or deleted profile which pods still use waits for the
+//     removal of the in-use finalizer, which InUseReleasedPredicate passes.
+//     Everything else which waits for a change of the metadata requeues
+//     itself after a delay.
 var profileChangedPredicate = predicate.Or(
 	predicate.GenerationChangedPredicate{},
 	predicate.LabelChangedPredicate{},
+	common.InUseReleasedPredicate,
 )
 
 // handleAllowedSyscallsChanged enqueues every profile when the allow lists of

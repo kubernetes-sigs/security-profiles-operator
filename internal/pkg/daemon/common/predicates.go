@@ -32,3 +32,18 @@ var ResyncPredicate = predicate.Funcs{
 			e.ObjectOld.GetResourceVersion() == e.ObjectNew.GetResourceVersion()
 	},
 }
+
+// InUseReleasedPredicate passes the update which removes the in-use finalizer
+// from a profile, so that a node removes a deleted or disabled profile as soon
+// as the last pod using it went away. Removing a finalizer changes neither the
+// generation nor the labels, so without it the node would only notice after
+// InUseRetry or the next resync of its cache.
+var InUseReleasedPredicate = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return e.ObjectOld != nil && e.ObjectNew != nil &&
+			InUse(e.ObjectOld) && !InUse(e.ObjectNew)
+	},
+}

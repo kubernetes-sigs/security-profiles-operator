@@ -70,6 +70,7 @@ func (r *Reconciler) Setup(
 		For(&apparmorprofileapi.AppArmorProfile{}, builder.WithPredicates(predicate.Or(
 			predicate.GenerationChangedPredicate{},
 			predicate.LabelChangedPredicate{},
+			common.InUseReleasedPredicate,
 			common.ResyncPredicate,
 		))).
 		Complete(r)
