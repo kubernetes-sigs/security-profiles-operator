@@ -121,6 +121,46 @@ func TestContainerProfiles(t *testing.T) {
 	})
 }
 
+func TestContainerProfilesSeccompProfile(t *testing.T) {
+	t.Parallel()
+
+	sut := newContainerProfiles()
+
+	_, ok := sut.SeccompProfile("container-1")
+	assert.False(t, ok)
+
+	sut.InsertAt("container-1", "apparmor", 1)
+	_, ok = sut.SeccompProfile("container-1")
+	assert.False(t, ok, "an AppArmor profile is no seccomp profile")
+
+	sut.InsertSeccompAt("container-1", "seccomp", 1)
+	sut.InsertSeccompAt("container-2", "seccomp", 1)
+
+	got, ok := sut.SeccompProfile("container-1")
+	require.True(t, ok)
+	assert.Equal(t, "seccomp", got)
+
+	first, ok := sut.Get("container-1")
+	require.True(t, ok)
+	assert.Equal(t, "apparmor", first)
+
+	sut.DeleteAt("container-1", 1)
+	got, ok = sut.SeccompProfile("container-2")
+	require.True(t, ok, "the profile is still recorded for another container")
+	assert.Equal(t, "seccomp", got)
+
+	sut.DeleteProfile("seccomp")
+	assert.Empty(t, sut.seccomp)
+
+	sut.InsertSeccompAt("container-3", "other", 1)
+	sut.DeleteAt("container-3", 1)
+	assert.Empty(t, sut.seccomp, "the last container of a profile takes its kind along")
+
+	sut.InsertSeccompAt("container-4", "other", 1)
+	sut.Clear()
+	assert.Empty(t, sut.seccomp)
+}
+
 func TestContainerProfilesDeleteProfile(t *testing.T) {
 	t.Parallel()
 

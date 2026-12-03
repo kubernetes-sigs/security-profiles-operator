@@ -14,6 +14,12 @@ the audit log of the Kubernetes API server. This is useful for:
 - Monitoring activities in debug containers where users might run various
   tools.
 
+If the audit log does not exist when the JSON enricher starts, it reads syslog
+and also the audit log once it appears, see the
+[log enricher requirements](recording.md#log-enricher). The records the kernel
+queued before auditd started may then end up in a second audit log entry for
+the same process.
+
 The audit events come from a seccomp profile which logs the syscalls to
 audit, for example `execve`, which the pods get through their security context
 or a [ProfileBinding](profiles.md#bind-workloads-to-profiles). The

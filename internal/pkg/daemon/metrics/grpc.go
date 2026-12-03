@@ -25,7 +25,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/go-logr/logr"
 	"google.golang.org/grpc"
 
 	api "sigs.k8s.io/security-profiles-operator/api/grpc/metrics"
@@ -87,34 +86,12 @@ func (m *Metrics) ServeErr() <-chan error {
 // open streams keep it from stopping in time.
 func (m *Metrics) GracefulStop() {
 	if m.grpcServer != nil {
-		stopGRPCServer(m.grpcServer, grpcStopTimeout, m.log)
+		daemongrpc.Stop(m.grpcServer, grpcStopTimeout, m.log)
 	}
 
 	m.stopOnce.Do(func() {
 		close(m.stopSeries)
 	})
-}
-
-// stopGRPCServer gracefully stops server, and stops it forcefully once timeout
-// passed.
-func stopGRPCServer(server *grpc.Server, timeout time.Duration, log logr.Logger) {
-	stopped := make(chan struct{})
-
-	go func() {
-		server.GracefulStop()
-		close(stopped)
-	}()
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-
-	select {
-	case <-stopped:
-	case <-timer.C:
-		log.Info("Stopping GRPC server forcefully, streams are still open", "timeout", timeout)
-		server.Stop()
-		<-stopped
-	}
 }
 
 // Dial can be used to connect to the default GRPC server by creating a new

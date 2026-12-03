@@ -104,15 +104,29 @@ func GetSPOD(
 // LogFilePath returns either the path to the audit logs or falls back to
 // syslog if the audit log path does not exist.
 func LogFilePath() string {
-	filePath := config.SyslogLogPath
+	return LogFilePaths()[0]
+}
 
+// LogFilePaths returns the paths of the logs which carry the audit records:
+// the audit log if it exists, and syslog and the audit log otherwise. The
+// kernel logs the audit records to syslog while auditd does not run, and
+// sends them to auditd once it does. A long running reader follows both, so
+// that it keeps getting the records if auditd starts after it: a log which
+// does not exist yet gets read from its start once it appears, see
+// tailer.Tailer. The records the kernel queued while auditd did not run may
+// end up in both logs then, and get read twice.
+func LogFilePaths() []string {
+	return logFilePaths(config.AuditLogPath, config.SyslogLogPath)
+}
+
+func logFilePaths(auditLogPath, syslogPath string) []string {
 	// A path which cannot be inspected may exist, the tailer reports why it
 	// cannot read it then.
-	if _, err := os.Stat(config.AuditLogPath); !errors.Is(err, os.ErrNotExist) {
-		filePath = config.AuditLogPath
+	if _, err := os.Stat(auditLogPath); !errors.Is(err, os.ErrNotExist) {
+		return []string{auditLogPath}
 	}
 
-	return filePath
+	return []string{syslogPath, auditLogPath}
 }
 
 func AuditTimeToIso(timestampAuditID string) (string, error) {

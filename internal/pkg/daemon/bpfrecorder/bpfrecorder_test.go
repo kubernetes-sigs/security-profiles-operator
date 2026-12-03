@@ -333,14 +333,45 @@ func TestRun(t *testing.T) {
 				return listener, nil
 			}
 
+			// The recorder gets stopped once it serves, like by a signal. The
+			// server serves until the recorder stops it.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			served := make(chan struct{})
+			mock.ServeStub = func(server *grpc.Server, _ net.Listener) error {
+				defer close(served)
+
+				lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+				if err != nil {
+					return err
+				}
+
+				cancel()
+
+				return server.Serve(lis)
+			}
+
 			tc.prepare(t, mock)
 
 			sut := New("test", logr.Discard(), true, false)
 			sut.impl = mock
 			sut.nodeName = node
 
-			err := sut.Run()
+			err := sut.Run(ctx)
 			tc.assert(t, err)
+
+			// A stopped recorder stops its server and runs its cleanup,
+			// which unloads the module.
+			if tc.name == "success" {
+				select {
+				case <-served:
+				case <-time.After(time.Minute):
+					require.FailNow(t, "the GRPC server did not get stopped")
+				}
+
+				require.Equal(t, 1, mock.CloseModuleCallCount())
+			}
 
 			// A load which fails after the module got created releases it.
 			if strings.HasPrefix(tc.name, "load ") &&
@@ -376,7 +407,7 @@ func TestRunWithoutNodeName(t *testing.T) {
 	mock := &bpfrecorderfakes.FakeImpl{}
 	sut.impl = mock
 
-	require.ErrorContains(t, sut.Run(), config.NodeNameEnvKey)
+	require.ErrorContains(t, sut.Run(t.Context()), config.NodeNameEnvKey)
 	require.Zero(t, mock.InClusterConfigCallCount())
 }
 

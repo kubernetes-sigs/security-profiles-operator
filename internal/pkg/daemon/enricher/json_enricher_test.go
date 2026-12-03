@@ -38,6 +38,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/enricherfakes"
+	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/tailer"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/types"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/podindex/podindextest"
 )
@@ -239,6 +240,7 @@ func newJsonRunSut(
 
 	sut.impl = mock
 	sut.nodeName = nodeJsonTest
+	sut.logFilePaths = func() []string { return []string{"audit.log"} }
 
 	mock.PodListerWatcherReturns(podindextest.New(v1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -483,6 +485,71 @@ func TestJsonRunReturnsTailError(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("Run did not return")
 	}
+}
+
+// TestJsonRunFollowsSyslogAndAuditLog asserts that the lines of both logs
+// get processed while the audit log does not exist yet, and that the end of
+// either tail ends the run with its reason.
+func TestJsonRunFollowsSyslogAndAuditLog(t *testing.T) {
+	t.Parallel()
+
+	syslogTail, auditLogTail := &tailer.Tailer{}, &tailer.Tailer{}
+	syslogLines, auditLogLines := make(chan string), make(chan string)
+
+	mock := &enricherfakes.FakeImpl{}
+	mock.ContainerIDForPIDReturns(containerIDJsonTest, 0, nil)
+	mock.TailFileCalls(func(path string, _ tailer.Config) (*tailer.Tailer, error) {
+		if path == "audit.log" {
+			return auditLogTail, nil
+		}
+
+		return syslogTail, nil
+	})
+	mock.LinesCalls(func(tail *tailer.Tailer) <-chan string {
+		if tail == auditLogTail {
+			return auditLogLines
+		}
+
+		return syslogLines
+	})
+	mock.ReasonCalls(func(tail *tailer.Tailer) error {
+		if tail == auditLogTail {
+			return errTest
+		}
+
+		return nil
+	})
+
+	sut := newJsonRunSut(t, mock, &JsonEnricherOptions{AuditFreq: time.Millisecond})
+	sut.logFilePaths = func() []string { return []string{"syslog", "audit.log"} }
+
+	runErr := make(chan error, 1)
+
+	go sut.Run(t.Context(), runErr)
+
+	syslogLines <- seccompLineJsonTest1
+
+	require.Eventually(t, func() bool {
+		return mock.PrintJsonOutputCallCount() == 1
+	}, time.Minute, time.Millisecond)
+
+	auditLogLines <- seccompLineJsonTest2
+
+	require.Eventually(t, func() bool {
+		return mock.PrintJsonOutputCallCount() == 2
+	}, time.Minute, time.Millisecond)
+
+	close(auditLogLines)
+
+	select {
+	case err := <-runErr:
+		require.ErrorIs(t, err, errTest)
+	case <-time.After(time.Minute):
+		t.Fatal("Run did not return")
+	}
+
+	require.Equal(t, 2, mock.TailFileCallCount())
+	require.Equal(t, 2, mock.StopTailCallCount())
 }
 
 // TestJsonRunFailures asserts that the setup failures are reported.

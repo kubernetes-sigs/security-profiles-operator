@@ -1610,7 +1610,8 @@ func runBPFRecorder(_ *cli.Context, info *version.Info) error {
 
 	printInfo(component, info)
 
-	return bpfrecorder.New("", ctrl.Log.WithName(component), true, true).Run()
+	return bpfrecorder.New("", ctrl.Log.WithName(component), true, true).
+		Run(ctrl.SetupSignalHandler())
 }
 
 func runLogEnricher(ctx *cli.Context, info *version.Info) error {

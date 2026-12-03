@@ -42,6 +42,9 @@ type containerProfiles struct {
 	// generations holds the latest recording generation which cached the
 	// profiles of a container.
 	generations map[string]uint64
+	// seccomp holds the profiles cached from a seccomp recording annotation,
+	// see SeccompProfile.
+	seccomp map[string]struct{}
 }
 
 func newContainerProfiles() *containerProfiles {
@@ -49,14 +52,28 @@ func newContainerProfiles() *containerProfiles {
 		byContainer: map[string][]string{},
 		byProfile:   map[string][]string{},
 		generations: map[string]uint64{},
+		seccomp:     map[string]struct{}{},
 	}
 }
 
 // InsertAt records that profile is being recorded for containerID by the
 // recording of the generation.
 func (c *containerProfiles) InsertAt(containerID, profile string, generation uint64) {
+	c.insertAt(containerID, profile, generation, false)
+}
+
+// InsertSeccompAt is InsertAt for a profile of a seccomp recording annotation.
+func (c *containerProfiles) InsertSeccompAt(containerID, profile string, generation uint64) {
+	c.insertAt(containerID, profile, generation, true)
+}
+
+func (c *containerProfiles) insertAt(containerID, profile string, generation uint64, seccomp bool) {
 	c.l.Lock()
 	defer c.l.Unlock()
+
+	if seccomp {
+		c.seccomp[profile] = struct{}{}
+	}
 
 	c.generations[containerID] = max(c.generations[containerID], generation)
 
@@ -80,6 +97,21 @@ func (c *containerProfiles) Get(containerID string) (string, bool) {
 	}
 
 	return profiles[0], true
+}
+
+// SeccompProfile returns the first profile recorded for containerID which got
+// cached from a seccomp recording annotation.
+func (c *containerProfiles) SeccompProfile(containerID string) (string, bool) {
+	c.l.RLock()
+	defer c.l.RUnlock()
+
+	for _, profile := range c.byContainer[containerID] {
+		if _, ok := c.seccomp[profile]; ok {
+			return profile, true
+		}
+	}
+
+	return "", false
 }
 
 // Containers returns the containers a profile is recorded for.
@@ -111,6 +143,7 @@ func (c *containerProfiles) delete(containerID string) {
 		c.byProfile[profile] = without(c.byProfile[profile], containerID)
 		if len(c.byProfile[profile]) == 0 {
 			delete(c.byProfile, profile)
+			delete(c.seccomp, profile)
 		}
 	}
 
@@ -138,6 +171,7 @@ func (c *containerProfiles) DeleteProfile(profile string) (containerIDs, unused 
 	}
 
 	delete(c.byProfile, profile)
+	delete(c.seccomp, profile)
 
 	return containerIDs, unused
 }
@@ -150,6 +184,7 @@ func (c *containerProfiles) Clear() {
 	clear(c.byContainer)
 	clear(c.byProfile)
 	clear(c.generations)
+	clear(c.seccomp)
 }
 
 // ProfilesOf returns the profiles recorded for the container.

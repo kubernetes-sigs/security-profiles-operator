@@ -39,7 +39,7 @@ func New(programName string, logger logr.Logger, recordSeccomp, recordAppArmor b
 }
 
 // Run the BpfRecorder.
-func (b *BpfRecorder) Run() error {
+func (b *BpfRecorder) Run(context.Context) error {
 	return errUnsupported
 }
 

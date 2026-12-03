@@ -19,6 +19,7 @@ package auditsource
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func TestAuditdSourceStartTail(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("old line\n"), 0o600))
 
 	sut := NewAuditdSource(logr.Discard())
-	sut.path = path
+	sut.paths = []string{path}
 
 	require.NoError(t, sut.TailErr(), "no error before the tail started")
 
@@ -103,7 +104,7 @@ func TestAuditdSourceStopReleasesForward(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		sut.forward(lines, log)
+		sut.forward(log, lines, nil)
 	}()
 
 	select {
@@ -136,8 +137,65 @@ func TestAuditdSourceForwardEndsWithLines(t *testing.T) {
 	log := make(chan *types.AuditLine, 1)
 
 	close(lines)
-	sut.forward(lines, log)
+	sut.forward(log, nil, lines)
 
 	_, open := <-log
 	require.False(t, open)
+}
+
+// TestAuditdSourceFollowsAuditLogOnceItAppears asserts that the records of
+// the audit log get forwarded once auditd starts and creates it, while syslog
+// keeps getting followed.
+func TestAuditdSourceFollowsAuditLogOnceItAppears(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	syslog := filepath.Join(dir, "syslog")
+	auditLog := filepath.Join(dir, "audit.log")
+
+	require.NoError(t, os.WriteFile(syslog, nil, 0o600))
+
+	sut := NewAuditdSource(logr.Discard())
+	sut.paths = []string{syslog, auditLog}
+
+	log, err := sut.StartTail()
+	require.NoError(t, err)
+
+	t.Cleanup(sut.Stop)
+
+	receive := func() *types.AuditLine {
+		t.Helper()
+
+		select {
+		case line := <-log:
+			return line
+		case <-time.After(time.Minute):
+			t.Fatal("no audit line received")
+
+			return nil
+		}
+	}
+
+	appendLine := func(path, line string) {
+		t.Helper()
+
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		require.NoError(t, err)
+
+		_, err = file.WriteString(line + "\n")
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+	}
+
+	appendLine(syslog, auditdTestLine)
+	require.Equal(t, "1613596317.899:6461", receive().TimestampID)
+
+	// The audit log gets read from its start once it appears.
+	appendLine(auditLog, strings.Replace(auditdTestLine, ":6461", ":6462", 1))
+	require.Equal(t, "1613596317.899:6462", receive().TimestampID)
+
+	appendLine(syslog, strings.Replace(auditdTestLine, ":6461", ":6463", 1))
+	require.Equal(t, "1613596317.899:6463", receive().TimestampID)
+
+	require.NoError(t, sut.TailErr())
 }
