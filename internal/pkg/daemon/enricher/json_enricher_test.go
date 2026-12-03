@@ -81,7 +81,7 @@ func TestJsonEnricherNoOptions(t *testing.T) {
 	sut, jErr := NewJsonEnricherArgs(logr.Discard(), nil)
 
 	require.NoError(t, jErr)
-	require.Equal(t, JsonEnricherDefaultOptions.AuditFreq, logLinesTTL(sut))
+	require.Equal(t, jsonEnricherDefaultOptions.AuditFreq, logLinesTTL(sut))
 	require.Equal(t, os.Stdout, sut.logWriter)
 	require.Empty(t, sut.enricherFilters)
 }

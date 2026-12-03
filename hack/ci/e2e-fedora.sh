@@ -57,15 +57,12 @@ selinux)
 esac
 
 # CI builds selinuxd for the Fedora release of the VM outside of it, see
-# hack/ci/build-selinuxd-fedora.sh.
+# hack/ci/build-selinuxd-fedora.sh, and loads it into the VM after the boot,
+# see hack/ci/load-vm-image.sh. A local run builds it in the VM.
 export E2E_SELINUXD_IMAGE=localhost/selinuxd-fedora:latest
 
 if "$E2E_TEST_SELINUX" && ! podman image exists "$E2E_SELINUXD_IMAGE"; then
-  if [[ -f selinuxd-fedora.tar ]]; then
-    podman load -i selinuxd-fedora.tar
-  else
-    hack/ci/build-selinuxd-fedora.sh "$E2E_SELINUXD_IMAGE"
-  fi
+  hack/ci/build-selinuxd-fedora.sh "$E2E_SELINUXD_IMAGE"
 fi
 
 # CI compiles the tests outside of the VM, see E2E_TEST_BINARY in the Makefile.
@@ -78,6 +75,15 @@ if [[ -f build/e2e.test ]]; then
   echo "Using the prebuilt e2e test binary $E2E_TEST_BINARY of $(date -r "$E2E_TEST_BINARY")"
 else
   echo "No prebuilt e2e test binary, compiling the tests"
+fi
+
+# The same goes for gotestsum of the flaky tests, see GOTESTSUM in the
+# Makefile. A local run uses a gotestsum which is left in build/, remove it if
+# make gotestsum built it on a host which is no Linux amd64 one.
+if [[ -f build/gotestsum ]]; then
+  chmod +x build/gotestsum
+  GOTESTSUM=$(pwd)/build/gotestsum
+  export GOTESTSUM
 fi
 
 export E2E_TEST_FLAKY_TESTS_ONLY=${E2E_TEST_FLAKY_TESTS_ONLY:-false}

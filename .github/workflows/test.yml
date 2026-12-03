@@ -181,7 +181,8 @@ jobs:
 
   # Compiling the e2e tests takes more than 10 minutes in the Fedora and
   # Flatcar VMs, see E2E_TEST_BINARY in the Makefile. The kind and Ubuntu
-  # shards run the binary as well, instead of compiling the tests each.
+  # shards run the binary as well, instead of compiling the tests each. The
+  # same goes for gotestsum of the flaky test steps, see GOTESTSUM there.
   e2e-test-binary:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -208,9 +209,10 @@ jobs:
             ~/go/pkg/mod
           key: go-e2e-test-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-e2e-test-binary-${{ runner.os }}-${{ runner.arch }}-
-      - run: go test -c -tags e2e -o e2e.test ./test
+      - run: go test -c -tags e2e -o build/e2e.test ./test
         env:
           CGO_ENABLED: '0'
+      - run: make gotestsum
       # Pull requests only read the cache, which the runs of main save.
       - if: github.event_name != 'pull_request' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -222,7 +224,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-test-binary
-          path: e2e.test
+          path: |
+            build/e2e.test
+            build/gotestsum
 
   # The e2e jobs run the unit tests of the shards before the suite, but only
   # fail on them once their whole suite ran. This job fails within seconds
@@ -245,9 +249,10 @@ jobs:
   # The SELinux tests run in VMs of their own, see hack/ci/e2e-fedora.sh. The
   # test cases of each suite get split between shards, see E2E_SHARD in
   # doc/hacking.md, which boot a VM each while the image job still builds the
-  # image, see the e2e-vm action.
+  # image, see the e2e-vm action. The SELinux suite loads selinuxd the same
+  # way, the enricher suite does not deploy it.
   e2e-fedora:
-    needs: [changes, selinuxd-fedora, e2e-test-binary]
+    needs: [changes, e2e-test-binary]
     if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
@@ -266,7 +271,7 @@ jobs:
     # leaves the flaky test step with its retry too little time within 90.
     timeout-minutes: 120
     permissions:
-      actions: read  # required for waiting for the image, see the e2e-vm action
+      actions: read  # required for waiting for the image and selinuxd, see the wait-for-artifact action
     env:
       RUN: ./hack/ci/run-fedora.sh
     steps:
@@ -274,17 +279,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.suite == 'selinux'
-        with:
-          name: selinuxd-fedora
-          path: .
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: e2e-test-binary
           path: build
       - uses: ./.github/actions/e2e-vm
         with:
           vm: fedora
+      # Outside of the workspace, which the VM got synced in when it booted.
+      - uses: ./.github/actions/wait-for-artifact
+        if: matrix.suite == 'selinux'
+        with:
+          name: selinuxd-fedora
+          job: selinuxd-fedora
+          path: ${{ runner.temp }}/selinuxd
+      - name: Load selinuxd into the VM
+        if: matrix.suite == 'selinux'
+        run: hack/ci/load-vm-image.sh fedora "$RUNNER_TEMP/selinuxd/selinuxd-fedora.tar"
       - name: Select the test suite and shard
         env:
           SUITE: ${{ matrix.suite }}
@@ -337,9 +347,10 @@ jobs:
       # The suite runs in ./test, so the directory must be absolute.
       E2E_ARTIFACTS_DIR: ${{ github.workspace }}/build/e2e-artifacts
       E2E_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
-      # See E2E_TEST_BINARY in the Makefile, the download loses the executable
-      # bit.
+      # See E2E_TEST_BINARY and GOTESTSUM in the Makefile, the download loses
+      # the executable bits.
       E2E_TEST_BINARY: build/e2e.test
+      GOTESTSUM: ${{ github.workspace }}/build/gotestsum
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -353,7 +364,7 @@ jobs:
         with:
           name: e2e-test-binary
           path: build
-      - run: chmod +x "$E2E_TEST_BINARY"
+      - run: chmod +x "$E2E_TEST_BINARY" "$GOTESTSUM"
       - uses: ./.github/actions/setup-nix
         with:
           nix-version: ${{ env.NIX_VERSION }}
@@ -457,8 +468,8 @@ jobs:
         with:
           vm: debian
           image: 'false'
-      # The VM is the only place with the BPF LSM, which the AppArmor
-      # recording tests need, so they must not skip here.
+      # The VM has the BPF LSM, which the AppArmor recording tests need, so
+      # they must not skip here.
       - name: Run spoc E2E tests
         run: $RUN E2E_SPOC_REQUIRE_BPF_LSM=true hack/ci/e2e-spoc.sh
       - uses: ./.github/actions/e2e-vm-image
@@ -475,8 +486,8 @@ jobs:
           flaky-report: 'false'
           job-status: ${{ job.status }}
 
-  # spoc runs on the host and needs no cluster. The runner kernel has no BPF
-  # LSM, so the AppArmor recording tests skip here and run on the VM above.
+  # spoc runs on the host and needs no cluster. The runner kernel has the BPF
+  # LSM, so the AppArmor recording tests must not skip here either.
   e2e-spoc-arm64:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -495,6 +506,8 @@ jobs:
           cache: 'false'
       - name: Run spoc E2E tests
         run: hack/ci/e2e-spoc.sh
+        env:
+          E2E_SPOC_REQUIRE_BPF_LSM: 'true'
       - name: Upload the diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -649,9 +662,10 @@ jobs:
       # The image of the image job, which podman saved under this name.
       E2E_SPO_IMAGE: localhost/security-profiles-operator:latest
       E2E_SPO_IMAGE_ARCHIVE: ${{ github.workspace }}/image.tar
-      # See E2E_TEST_BINARY in the Makefile, the download loses the executable
-      # bit.
+      # See E2E_TEST_BINARY and GOTESTSUM in the Makefile, the download loses
+      # the executable bits.
       E2E_TEST_BINARY: build/e2e.test
+      GOTESTSUM: ${{ github.workspace }}/build/gotestsum
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -668,7 +682,7 @@ jobs:
         with:
           name: e2e-test-binary
           path: build
-      - run: chmod +x "$E2E_TEST_BINARY"
+      - run: chmod +x "$E2E_TEST_BINARY" "$GOTESTSUM"
       - uses: ./.github/actions/wait-for-artifact
         with:
           name: image

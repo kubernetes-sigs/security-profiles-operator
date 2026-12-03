@@ -33,7 +33,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -245,60 +244,17 @@ func TestSuite(t *testing.T) {
 
 	testImage := envTestImage
 
-	selinuxEnabled, err := strconv.ParseBool(envSelinuxTestsEnabled)
-	if err != nil {
-		selinuxEnabled = false
-	}
-
-	logEnricherEnabled, err := strconv.ParseBool(envLogEnricherTestsEnabled)
-	if err != nil {
-		logEnricherEnabled = false
-	}
-
-	jsonEnricherEnabled, err := strconv.ParseBool(envJsonEnricherTestsEnabled)
-	if err != nil {
-		jsonEnricherEnabled = false
-	}
-
-	testSeccomp, err := strconv.ParseBool(envSeccompTestsEnabled)
-	if err != nil {
-		testSeccomp = true
-	}
-
-	bpfRecorderEnabled, err := strconv.ParseBool(envBpfRecorderTestsEnabled)
-	if err != nil {
-		bpfRecorderEnabled = false
-	}
-
-	bpfEnricherEnabled, err := strconv.ParseBool(envBpfEnricherTestsEnabled)
-	if err != nil {
-		bpfEnricherEnabled = false
-	}
-
-	skipNamespacedTests, err := strconv.ParseBool(envSkipNamespacedTests)
-	if err != nil {
-		skipNamespacedTests = false
-	}
-
-	skipFlakyTests, err := strconv.ParseBool(envSkipFlakyTests)
-	if err != nil {
-		skipFlakyTests = false
-	}
-
-	testWebhookConfig, err := strconv.ParseBool(envWebhookConfigTestsEnabled)
-	if err != nil {
-		testWebhookConfig = true
-	}
-
-	testWebhookHTTP, err := strconv.ParseBool(envWebhookHTTPTestsEnabled)
-	if err != nil {
-		testWebhookHTTP = true
-	}
-
-	testMetricsHTTP, err := strconv.ParseBool(envMetricsHTTPTestsEnabled)
-	if err != nil {
-		testMetricsHTTP = true
-	}
+	selinuxEnabled := envBool(t, "E2E_TEST_SELINUX", envSelinuxTestsEnabled, false)
+	logEnricherEnabled := envBool(t, "E2E_TEST_LOG_ENRICHER", envLogEnricherTestsEnabled, false)
+	jsonEnricherEnabled := envBool(t, "E2E_TEST_JSON_ENRICHER", envJsonEnricherTestsEnabled, false)
+	testSeccomp := envBool(t, "E2E_TEST_SECCOMP", envSeccompTestsEnabled, true)
+	bpfRecorderEnabled := envBool(t, "E2E_TEST_BPF_RECORDER", envBpfRecorderTestsEnabled, false)
+	bpfEnricherEnabled := envBool(t, "E2E_TEST_BPF_LOG_ENRICHER", envBpfEnricherTestsEnabled, false)
+	skipNamespacedTests := envBool(t, "E2E_SKIP_NAMESPACED_TESTS", envSkipNamespacedTests, false)
+	skipFlakyTests := envBool(t, "E2E_SKIP_FLAKY_TESTS", envSkipFlakyTests, false)
+	testWebhookConfig := envBool(t, "E2E_TEST_WEBHOOK_CONFIG", envWebhookConfigTestsEnabled, true)
+	testWebhookHTTP := envBool(t, "E2E_TEST_WEBHOOK_HTTP", envWebhookHTTPTestsEnabled, true)
+	testMetricsHTTP := envBool(t, "E2E_TEST_METRICS_HTTP", envMetricsHTTPTestsEnabled, true)
 
 	if operatorManifest == "" {
 		operatorManifest = defaultManifest
@@ -344,10 +300,7 @@ func TestSuite(t *testing.T) {
 			"", "", envTestImageArchive,
 		})
 	case strings.EqualFold(clusterType, clusterTypeOpenShift):
-		skipBuildImages, err := strconv.ParseBool(envSkipBuildImages)
-		if err != nil {
-			skipBuildImages = false
-		}
+		skipBuildImages := envBool(t, "E2E_SKIP_BUILD_IMAGES", envSkipBuildImages, false)
 		// we can skip pushing the image to the registry if
 		// an image was given through the environment variable
 		skipPushImages := testImage != ""

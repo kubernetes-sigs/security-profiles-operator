@@ -37,6 +37,7 @@ import (
 
 	apienricher "sigs.k8s.io/security-profiles-operator/api/grpc/enricher"
 	apimetrics "sigs.k8s.io/security-profiles-operator/api/grpc/metrics"
+	spodapi "sigs.k8s.io/security-profiles-operator/api/spod/v1"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/config"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/daemongrpc"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/auditsource"
@@ -496,9 +497,10 @@ type LogEnricherOptions struct {
 	AuditSource         string
 }
 
-var LogEnricherDefaultOptions = LogEnricherOptions{
+// logEnricherDefaultOptions are the options of New for the ones which are
+// not set. The audit source defaults to auditd.
+var logEnricherDefaultOptions = LogEnricherOptions{
 	EnricherFiltersJson: "[]",
-	AuditSource:         "Auditd",
 }
 
 // Enricher is the main structure of this package.
@@ -586,7 +588,7 @@ func archKey(arch string) string {
 
 // New returns a new Enricher instance.
 func New(logger logr.Logger, opts *LogEnricherOptions) (*Enricher, error) {
-	actualOpts := LogEnricherDefaultOptions
+	actualOpts := logEnricherDefaultOptions
 
 	if opts != nil && opts.EnricherFiltersJson != "" {
 		actualOpts.EnricherFiltersJson = opts.EnricherFiltersJson
@@ -601,7 +603,7 @@ func New(logger logr.Logger, opts *LogEnricherOptions) (*Enricher, error) {
 
 	var source auditsource.AuditLineSource
 
-	if opts != nil && strings.EqualFold(opts.AuditSource, "bpf") {
+	if opts != nil && strings.EqualFold(opts.AuditSource, string(spodapi.LogEnricherSourceBpf)) {
 		logger.Info("Using BPF-based audit source")
 
 		//nolint:staticcheck,nolintlint // platform-dependent

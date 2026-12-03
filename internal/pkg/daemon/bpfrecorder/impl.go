@@ -422,12 +422,7 @@ func (d *defaultImpl) CgroupPathForID(id uint64) (string, error) {
 
 // Uptime returns the time since boot, like the start times of processes.
 func (d *defaultImpl) Uptime() (time.Duration, error) {
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
-		return 0, fmt.Errorf("get boot time: %w", err)
-	}
-
-	return time.Duration(ts.Nano()), nil
+	return util.SinceBoot()
 }
 
 // VerifyProcess checks that the process with the PID is the one the BPF

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# assume a Debian based golang image
+# Runs on Debian and Ubuntu: in the Debian based golang image of the Prow jobs,
+# see hack/pull-security-profiles-operator-*, and on the Ubuntu runners of the
+# GitHub workflows, see the setup-go-build action.
 apt-get update
 apt-get install -y \
     libapparmor-dev \

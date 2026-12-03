@@ -33,6 +33,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"sigs.k8s.io/security-profiles-operator/test/spoc/hugetlb"
 )
 
 const LogPrefixEnvVar = "LOGPREFIX"
@@ -255,9 +257,7 @@ func main() {
 	}
 
 	if *hugepage {
-		data, err := syscall.Mmap(-1, 0, 8192,
-			syscall.PROT_READ|syscall.PROT_WRITE,
-			syscall.MAP_PRIVATE|syscall.MAP_ANON|syscall.MAP_HUGETLB)
+		data, err := hugetlb.Map()
 		if err != nil {
 			log.Fatal("❌ Error allocating huge page:", err)
 		}

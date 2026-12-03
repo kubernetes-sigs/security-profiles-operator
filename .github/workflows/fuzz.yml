@@ -26,7 +26,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Neither reads nor writes the Go cache: a scheduled run must not be
+      # the first to write it after a change of go.sum, the coverage job of
+      # test.yml is meant to, see there. The fuzz instrumentation shares
+      # little of the build with that cache anyway.
       - uses: ./.github/actions/setup-go-build
+        with:
+          cache: 'false'
       # A failing target does not stop the others, the step fails at the end.
       - run: make test-fuzz FUZZ_TIME=3m
       # The fuzz targets live below the same directories as FUZZ_TARGETS of

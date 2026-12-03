@@ -79,7 +79,7 @@ func (c *containerKeys) Insert(key uint64, containerID string) bool {
 }
 
 // InsertWithMntns is Insert, and also remembers the mount namespace of the
-// process which reported the key, see MountNamespaces.
+// process which reported the key, see TakeUnreported.
 func (c *containerKeys) InsertWithMntns(key uint64, mntns uint32, containerID string) bool {
 	c.l.Lock()
 	defer c.l.Unlock()

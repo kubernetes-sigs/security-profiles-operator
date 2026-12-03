@@ -23,6 +23,8 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
+
+	"sigs.k8s.io/security-profiles-operator/internal/pkg/util"
 )
 
 // writes records every write, like a rotating log file which can rotate
@@ -108,7 +110,7 @@ func TestDefaultImpl_ExecRequestIDForPID(t *testing.T) {
 		t.Parallel()
 
 		_, _, err := (&defaultImpl{fsys: fstest.MapFS{}}).ExecRequestIDForPID(1234)
-		require.ErrorIs(t, err, ErrProcessNotFound)
+		require.ErrorIs(t, err, util.ErrProcessNotFound)
 	})
 }
 

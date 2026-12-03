@@ -15,4 +15,15 @@
 
 set -euo pipefail
 
+# The AppArmor recording test of huge pages needs a huge page, which neither
+# the runners nor the VMs reserve by default.
+if [[ $(</proc/sys/vm/nr_hugepages) -lt 1 ]]; then
+  sudo sysctl -qw vm.nr_hugepages=1
+fi
+if [[ $(</proc/sys/vm/nr_hugepages) -lt 1 ]]; then
+  echo "Could not reserve a huge page" >&2
+  exit 1
+fi
+export E2E_SPOC_REQUIRE_HUGE_PAGES=true
+
 make test-spoc-e2e

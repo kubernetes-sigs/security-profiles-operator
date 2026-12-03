@@ -84,7 +84,13 @@ jobs:
         with:
           persist-credentials: false
       # govulncheck type checks the cgo packages, which needs their headers.
+      # Neither reads nor writes the Go cache: a scheduled run must not be
+      # the first to write it after a change of go.sum, the coverage job of
+      # test.yml is meant to, see there. The vulnerability check only type
+      # checks the vendored modules, so it gains little from that cache.
       - uses: ./.github/actions/setup-go-build
+        with:
+          cache: 'false'
       - run: make verify-vulnerabilities
 
   # The last released and the current staging image, with the assessments of

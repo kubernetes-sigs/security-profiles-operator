@@ -85,8 +85,9 @@ MIN_KUBERNETES_VERSION = 1.30.0
 # Go tools which run outside of the module, so they need no vendoring. The
 # module checksum database verifies them.
 GO_RUN_TOOL := GOFLAGS= CGO_ENABLED=0 $(GO) run
-# Runs outside of the module, so it needs no vendoring.
-GOTESTSUM := GOFLAGS= $(GO) run gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+# Runs outside of the module, so it needs no vendoring. CI passes the binary
+# of make gotestsum instead, which spares the e2e VMs its compilation.
+GOTESTSUM ?= GOFLAGS= $(GO) run gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
 CI_IMAGE ?= golang:$(shell hack/go-version.sh)
 
 # The generators of committed files have a module of their own in hack/tools,
@@ -927,6 +928,12 @@ endif
 # test/ci/junit-flakes.py.
 E2E_RETRY_RUN ?= ^TestSuite$$/^TestSecurityProfilesOperator_Flaky$$
 E2E_RETRY_TIMEOUT ?= 30m
+
+# Builds gotestsum into the build directory, for the GOTESTSUM of the e2e
+# jobs, see test-flaky-e2e.
+.PHONY: gotestsum
+gotestsum: $(BUILD_DIR) ## Build gotestsum into the build directory
+	GOFLAGS= CGO_ENABLED=0 GOBIN=$(abspath $(BUILD_DIR)) $(GO) install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
 
 .PHONY: test-flaky-e2e
 test-flaky-e2e: $(BUILD_DIR) ## Only run the quarantined end-to-end tests

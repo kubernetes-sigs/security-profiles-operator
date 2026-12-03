@@ -19,7 +19,7 @@ package merger
 import "sigs.k8s.io/security-profiles-operator/internal/pkg/cli"
 
 // DefaultOutputFile defines the default output location for the merger.
-var DefaultOutputFile = cli.DefaultFile
+const DefaultOutputFile = cli.DefaultFile
 
 const (
 	// FlagOutputFile is the flag for defining the output file location.

@@ -20,7 +20,6 @@ package enricher
 
 import (
 	"errors"
-	"time"
 )
 
 var errUnsupportedPlatform = errors.New("unsupported platform")
@@ -39,9 +38,4 @@ func isNativeArch(string) bool {
 // isKnownArch reports whether arch is one of the audit architectures.
 func isKnownArch(string) bool {
 	return false
-}
-
-// uptime returns the time since boot.
-func uptime() (time.Duration, error) {
-	return 0, errUnsupportedPlatform
 }

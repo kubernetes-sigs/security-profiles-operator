@@ -30,11 +30,6 @@ import (
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/webhooks/execmetadata"
 )
 
-// ErrProcessNotFound is the error returned by CmdlineForPID and
-// ExecRequestIDForPID if the files of the process could not be read from
-// /proc.
-var ErrProcessNotFound = errors.New("process not found in process file system path")
-
 const requestIdEnv = config.ExecRequestUIDEnvKey
 
 // GetProcessInfo returns the details of the process with the PID. The

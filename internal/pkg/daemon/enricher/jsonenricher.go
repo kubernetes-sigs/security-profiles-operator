@@ -96,7 +96,9 @@ type JsonEnricherOptions struct {
 	EnricherFiltersJson string
 }
 
-var JsonEnricherDefaultOptions = JsonEnricherOptions{
+// jsonEnricherDefaultOptions are the options of NewJsonEnricherArgs for the
+// ones which are not set.
+var jsonEnricherDefaultOptions = JsonEnricherOptions{
 	AuditFreq:           time.Minute,
 	AuditLogPath:        "",
 	AuditLogMaxSize:     0,
@@ -126,7 +128,7 @@ func validate(opts JsonEnricherOptions) error {
 }
 
 func NewJsonEnricherArgs(logger logr.Logger, opts *JsonEnricherOptions) (*JsonEnricher, error) {
-	actualOpts := JsonEnricherDefaultOptions
+	actualOpts := jsonEnricherDefaultOptions
 
 	if opts != nil {
 		if err := validate(*opts); err != nil {
