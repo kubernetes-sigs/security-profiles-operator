@@ -134,10 +134,20 @@ const (
 	auditLogMaxAgeParam      string = "audit-log-maxage"
 	enricherFiltersJsonParam string = "enricher-filters-json"
 	enricherLogSourceParam   string = "enricher-log-source"
-	// Deprecated: TLS version is now managed via OpenShift TLS profiles.
+	// Deprecated: ignored, the TLS settings follow the TLS profile of the
+	// cluster or the Intermediate one on OpenShift, depending on its TLS
+	// adherence policy, and the Go defaults with TLS 1.2 as minimum version
+	// elsewhere, see newTLSConfig and doc/configuration.md.
 	tlsMinVersionParam string = "tls-min-version"
 	// Deprecated: the operator manages the resources of the webhook.
 	staticWebhookParam string = "static"
+
+	// tlsSettingsText describes where the TLS settings of the servers come
+	// from, for the ignored --tls-min-version flag, see
+	// doc/configuration.md.
+	tlsSettingsText string = "the TLS settings follow the TLS profile of the cluster or the " +
+		"Intermediate one on OpenShift, depending on its TLS adherence policy, and the Go " +
+		"defaults with TLS 1.2 as minimum version elsewhere"
 
 	// defaultTrue is the default text of the boolean flags which default to
 	// true.
@@ -433,7 +443,7 @@ func webhookCommand(info *version.Info) *cli.Command {
 			&cli.StringFlag{
 				Name:   tlsMinVersionParam,
 				Hidden: true,
-				Usage:  "deprecated and ignored, the TLS configuration is managed through OpenShift TLS profiles",
+				Usage:  "deprecated and ignored, " + tlsSettingsText,
 			},
 		},
 	}
@@ -1743,8 +1753,7 @@ func runWebhook(ctx *cli.Context, info *version.Info) error {
 	// Warn if deprecated flags are used
 	if ctx.IsSet(tlsMinVersionParam) {
 		setupLog.Info(
-			"--tls-min-version flag is deprecated and ignored, " +
-				"TLS configuration is now managed via OpenShift TLS profiles",
+			"--tls-min-version flag is deprecated and ignored, " + tlsSettingsText,
 		)
 	}
 

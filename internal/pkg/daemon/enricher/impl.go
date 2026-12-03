@@ -138,7 +138,7 @@ func (d *defaultImpl) ProcessStartTime(pid int) (time.Duration, error) {
 }
 
 func (d *defaultImpl) Uptime() (time.Duration, error) {
-	return uptime()
+	return util.SinceBoot()
 }
 
 func (d *defaultImpl) ContainerIDForPID(
@@ -203,7 +203,7 @@ func (d *defaultImpl) RemoveAll(path string) error {
 func (d *defaultImpl) CmdlineForPID(pid int) (cmdLine string, args []string, err error) {
 	f, err := d.fsys.Open(filepath.Clean(fmt.Sprintf("proc/%d/cmdline", pid)))
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: %w", ErrProcessNotFound, err)
+		return "", nil, fmt.Errorf("%w: %w", util.ErrProcessNotFound, err)
 	}
 	defer f.Close()
 
@@ -211,7 +211,7 @@ func (d *defaultImpl) CmdlineForPID(pid int) (cmdLine string, args []string, err
 	// a command line can be longer than a line a scanner takes.
 	content, err := io.ReadAll(io.LimitReader(f, maxCmdlineBytes))
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: %w", ErrProcessNotFound, err)
+		return "", nil, fmt.Errorf("%w: %w", util.ErrProcessNotFound, err)
 	}
 
 	if len(content) > 0 {
@@ -227,7 +227,7 @@ func (d *defaultImpl) CmdlineForPID(pid int) (cmdLine string, args []string, err
 func (d *defaultImpl) ExecRequestIDForPID(pid int) (requestID string, found bool, err error) {
 	f, err := d.fsys.Open(filepath.Clean(fmt.Sprintf("proc/%d/environ", pid)))
 	if err != nil {
-		return "", false, fmt.Errorf("%w: %w", ErrProcessNotFound, err)
+		return "", false, fmt.Errorf("%w: %w", util.ErrProcessNotFound, err)
 	}
 	defer f.Close()
 
@@ -256,7 +256,7 @@ func (d *defaultImpl) ExecRequestIDForPID(pid int) (requestID string, found bool
 		}
 
 		if readErr != nil {
-			return "", false, fmt.Errorf("%w: %w", ErrProcessNotFound, readErr)
+			return "", false, fmt.Errorf("%w: %w", util.ErrProcessNotFound, readErr)
 		}
 	}
 }

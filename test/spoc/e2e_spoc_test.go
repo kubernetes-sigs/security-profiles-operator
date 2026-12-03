@@ -44,6 +44,7 @@ import (
 	seccompprofileapi "sigs.k8s.io/security-profiles-operator/api/seccompprofile/v1"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/cli/recorder"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/bpfrecorder"
+	"sigs.k8s.io/security-profiles-operator/test/spoc/hugetlb"
 )
 
 var errRecorderStuck = errors.New("recorder did not exit on its own, killed it")
@@ -326,10 +327,14 @@ func recordAppArmorTest(t *testing.T) {
 		require.Contains(t, profile.Filesystem.ReadOnlyPaths, "/dev/null")
 	})
 	t.Run("huge pages", func(t *testing.T) {
-		page, err := syscall.Mmap(-1, 0, 8192,
-			syscall.PROT_READ|syscall.PROT_WRITE,
-			syscall.MAP_PRIVATE|syscall.MAP_ANON|syscall.MAP_HUGETLB)
+		page, err := hugetlb.Map()
 		if err != nil {
+			// CI reserves a huge page, so that the test does not turn into a
+			// silent skip there, see hack/ci/e2e-spoc.sh.
+			if os.Getenv("E2E_SPOC_REQUIRE_HUGE_PAGES") == "true" {
+				t.Fatalf("No huge page while E2E_SPOC_REQUIRE_HUGE_PAGES is true: %v", err)
+			}
+
 			t.Skip("No huge page support.")
 		} else {
 			err = syscall.Munmap(page)

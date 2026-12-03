@@ -21,7 +21,7 @@ import (
 )
 
 // DefaultInputFile defines the default input location for the pusher.
-var DefaultInputFile = cli.DefaultFile
+const DefaultInputFile = cli.DefaultFile
 
 const (
 	// FlagDisableSigning is the flag for skipping the artifact signature.

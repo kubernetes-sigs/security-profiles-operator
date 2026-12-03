@@ -61,4 +61,4 @@ const (
 // DefaultFile defines the default input and output location for profiles. It
 // is relative to the working directory, a fixed path in the shared temporary
 // directory could be prepared by other users.
-var DefaultFile = "profile.yaml"
+const DefaultFile = "profile.yaml"

@@ -60,6 +60,15 @@ else
     trap cleanup EXIT
 fi
 
+# The same goes for gotestsum of the flaky tests, see GOTESTSUM in the
+# Makefile. A local run uses a gotestsum which is left in build/, remove it if
+# make gotestsum built it on a host which is no Linux amd64 one.
+if [[ -f build/gotestsum ]]; then
+    chmod +x build/gotestsum
+    GOTESTSUM=$(pwd)/build/gotestsum
+    export GOTESTSUM
+fi
+
 case "${E2E_TEST_FLAKY_TESTS_ONLY}" in
 true) make test-flaky-e2e ;;
 false) make test-e2e ;;

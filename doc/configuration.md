@@ -26,6 +26,7 @@
   - [Restrict the operator with the release manifests](#restrict-the-operator-with-the-release-manifests)
   - [Restrict the operator when installing using OLM](#restrict-the-operator-when-installing-using-olm)
   - [OLM install modes and namespaces](#olm-install-modes-and-namespaces)
+- [TLS settings of the servers](#tls-settings-of-the-servers)
 - [Configure the webhooks](#configure-the-webhooks)
 - [Customize the admission policies of the <code>spod</code> service account](#customize-the-admission-policies-of-the-spod-service-account)
 <!-- /toc -->
@@ -616,6 +617,26 @@ kubectl create clusterrolebinding spo-metrics-client-<your-namespace> \
   --clusterrole spo-metrics-client \
   --serviceaccount <your-namespace>:spo-metrics-client
 ```
+
+## TLS settings of the servers
+
+The webhook server and the metrics endpoints of the manager, the webhook and
+the daemon serve TLS with HTTP/1.1 only. The only setting which changes that is
+`enableInsecureMetricsAccess` of the SPOD, or the `ENABLE_INSECURE_METRICS_ACCESS`
+environment variable of the operator, which serve the metrics endpoints of the
+daemon via HTTP without TLS, see [metrics endpoints](metrics.md#metrics-endpoints).
+Otherwise no flag, field or environment variable changes the TLS settings, the
+hidden `--tls-min-version` flag is ignored:
+
+- On OpenShift, they follow the TLS security profile of the `cluster`
+  `APIServer` object (`spec.tlsSecurityProfile`) unless its TLS adherence
+  policy (`spec.tlsAdherence`) is omitted or `LegacyAdheringComponentsOnly`.
+  With such a policy, or if the operator cannot read the profile at start, they
+  use the default OpenShift profile (`Intermediate`). A change
+  of the profile or of `spec.tlsAdherence` makes the manager, the webhook and
+  the daemon exit, so that their restart applies it.
+- On other clusters, they use the TLS defaults of Go with TLS 1.2 as minimum
+  version.
 
 ## Configure the webhooks
 

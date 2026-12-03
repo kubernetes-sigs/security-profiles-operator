@@ -106,13 +106,3 @@ func SubResourcePatchReturns(err error) func(
 		return err
 	}
 }
-
-// SubResourceUpdateReturns returns a SubResourceUpdate interceptor which does
-// not ask the client, but only returns err.
-func SubResourceUpdateReturns(err error) func(
-	context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption,
-) error {
-	return func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
-		return err
-	}
-}

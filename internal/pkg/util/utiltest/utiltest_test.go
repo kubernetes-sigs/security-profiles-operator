@@ -76,10 +76,9 @@ func TestNewFakeClient(t *testing.T) {
 			errTest,
 			func(obj client.Object) { obj.SetLabels(map[string]string{"a": "b"}) },
 		),
-		Create:            CreateReturns(errTest),
-		Delete:            DeleteReturns(errTest),
-		Update:            UpdateReturns(errTest),
-		SubResourceUpdate: SubResourceUpdateReturns(errTest),
+		Create: CreateReturns(errTest),
+		Delete: DeleteReturns(errTest),
+		Update: UpdateReturns(errTest),
 	}, pod)
 
 	got := &corev1.Pod{}
@@ -88,7 +87,6 @@ func TestNewFakeClient(t *testing.T) {
 	require.ErrorIs(t, c.Create(t.Context(), &corev1.Pod{}), errTest)
 	require.ErrorIs(t, c.Delete(t.Context(), pod), errTest)
 	require.ErrorIs(t, c.Update(t.Context(), pod), errTest)
-	require.ErrorIs(t, c.Status().Update(t.Context(), pod), errTest)
 }
 
 func TestRequireEvent(t *testing.T) {

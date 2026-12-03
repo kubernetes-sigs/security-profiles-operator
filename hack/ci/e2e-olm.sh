@@ -72,6 +72,9 @@ function deploy_deps() {
 
   # All installation methods run off the same catalog
   sed -i "s#us-central1-docker.pkg.dev/k8s-staging-images/sp-operator/security-profiles-operator-catalog:latest#${CATALOG_IMG}#g" examples/olm/install-resources.yaml
+  # Without the replacement, the tests would install the published catalog
+  # and still pass, for example after the release scripts changed the image.
+  grep -F "image: ${CATALOG_IMG}" examples/olm/install-resources.yaml || exit 1
 
 }
 

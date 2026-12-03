@@ -13,11 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Copies the archive of the operator image into the running Vagrant VM of a CI
-# job and loads it into the image storage of the container runtime of the
-# node. The VM boots without the image when VAGRANT_BUILD_IMAGE=false, so that
-# it can boot while the image job of the workflow still builds it, see the
-# e2e-vm action.
+# Copies an image archive into the running Vagrant VM of a CI job and loads it
+# into the image storage of the container runtime of the node. The VM boots
+# without the operator image when VAGRANT_BUILD_IMAGE=false, so that it can
+# boot while the image job of the workflow still builds it, see the e2e-vm
+# action. The SELinux suite of the Fedora VM loads selinuxd the same way.
 #
 # Usage: hack/ci/load-vm-image.sh VM ARCHIVE
 

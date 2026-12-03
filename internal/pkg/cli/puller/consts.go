@@ -23,7 +23,7 @@ import (
 )
 
 // DefaultOutputFile defines the default output location for the puller.
-var DefaultOutputFile = cli.DefaultFile
+const DefaultOutputFile = cli.DefaultFile
 
 const (
 	// FlagOutputFile is the flag for defining the output file location.

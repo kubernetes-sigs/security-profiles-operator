@@ -28,7 +28,6 @@ import (
 	"github.com/aquasecurity/libbpfgo"
 	"github.com/blang/semver/v4"
 	"github.com/go-logr/logr"
-	"golang.org/x/sys/unix"
 
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/config"
 	"sigs.k8s.io/security-profiles-operator/internal/pkg/daemon/enricher/types"
@@ -258,10 +257,10 @@ func (b *BpfSource) TailErr() error {
 // events, or zero if it cannot be read, which timestamps the events with when
 // they got read.
 func sinceBoot() time.Duration {
-	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
+	sinceBoot, err := util.SinceBoot()
+	if err != nil {
 		return 0
 	}
 
-	return time.Duration(ts.Nano())
+	return sinceBoot
 }

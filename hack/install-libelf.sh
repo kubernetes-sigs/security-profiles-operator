@@ -18,8 +18,11 @@ set -euo pipefail
 # shellcheck source=hack/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-# TODO: remove this script once the Debian release the golang images are based
-# on ships the fixed libelf version. Debian trixie (golang:1.27) has 0.192.
+# The CI builds need libelf 0.193 or newer, which this script started with
+# when the libelf-dev of the distributions broke them. Remove it once both the
+# Debian release of the golang image of the Prow jobs and the Ubuntu release
+# of the GitHub runners ship that version: Debian trixie (golang:1.27) has
+# 0.192, Ubuntu 24.04 has 0.190.
 apt-get install -y \
     bzip2 \
     m4 \

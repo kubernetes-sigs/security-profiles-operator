@@ -53,7 +53,7 @@ jobs:
   # The whole suite takes about 10 minutes on kubernix. Every test case gets
   # one retry with a timeout of E2E_RETRY_TIMEOUT per attempt.
   e2e-ubuntu:
-    needs: image
+    needs: [image, e2e-test-binary]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
@@ -63,6 +63,10 @@ jobs:
       E2E_TEST_FLAKY_TESTS_ONLY: 'true'
       E2E_RETRY_RUN: ^TestSuite
       E2E_RETRY_TIMEOUT: 60m
+      # See E2E_TEST_BINARY and GOTESTSUM in the Makefile, the download loses
+      # the executable bits.
+      E2E_TEST_BINARY: build/e2e.test
+      GOTESTSUM: ${{ github.workspace }}/build/gotestsum
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +74,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ./go.mod
+          # The job runs the prebuilt test binary, see the coverage job of the
+          # test workflow.
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-test-binary
+          path: build
+      - run: chmod +x "$E2E_TEST_BINARY" "$GOTESTSUM"
       - uses: ./.github/actions/setup-nix
         with:
           nix-version: ${{ env.NIX_VERSION }}
@@ -98,18 +110,25 @@ jobs:
           if-no-files-found: ignore
 
   # Like the e2e-kind job of the test workflow, which covers the seccomp test
-  # cases kubernix leaves out. Each attempt creates a cluster and builds the
-  # image, and the suite takes up to 60 minutes.
+  # cases kubernix leaves out. Each attempt creates a cluster and loads the
+  # image of the image job, and the suite takes up to 60 minutes.
   e2e-kind:
-    if: github.repository == 'kubernetes-sigs/security-profiles-operator' || github.event_name == 'workflow_dispatch'
+    needs: [image, e2e-test-binary]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: read  # required for the checkout
     env:
-      # kind loads the image from docker, the runners have podman too.
+      # kind runs the nodes in docker, the runners have podman too.
       CONTAINER_RUNTIME: docker
       E2E_ARTIFACTS_DIR: ${{ github.workspace }}/build/e2e-artifacts
+      # The image of the image job, which podman saved under this name.
+      E2E_SPO_IMAGE: localhost/security-profiles-operator:latest
+      E2E_SPO_IMAGE_ARCHIVE: ${{ github.workspace }}/image.tar
+      # See E2E_TEST_BINARY and GOTESTSUM in the Makefile, the download loses
+      # the executable bits.
+      E2E_TEST_BINARY: build/e2e.test
+      GOTESTSUM: ${{ github.workspace }}/build/gotestsum
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,6 +138,18 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ./go.mod
+          # The job runs the prebuilt test binary, see the coverage job of the
+          # test workflow.
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-test-binary
+          path: build
+      - run: chmod +x "$E2E_TEST_BINARY" "$GOTESTSUM"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: .
       - name: Run all E2E tests with retries
         run: make test-flaky-e2e E2E_RETRY_RUN=^TestSuite E2E_RETRY_TIMEOUT=90m
       - name: Upload the flaky test report
@@ -178,9 +209,10 @@ jobs:
             ~/go/pkg/mod
           key: go-e2e-test-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-e2e-test-binary-${{ runner.os }}-${{ runner.arch }}-
-      - run: go test -c -tags e2e -o e2e.test ./test
+      - run: go test -c -tags e2e -o build/e2e.test ./test
         env:
           CGO_ENABLED: '0'
+      - run: make gotestsum
       # The cache of the e2e-test-binary job of test.yml, which this one
       # saves as well when it found none for go.sum.
       - if: steps.go-cache.outputs.cache-hit != 'true'
@@ -193,7 +225,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-test-binary
-          path: e2e.test
+          path: |
+            build/e2e.test
+            build/gotestsum
           retention-days: 1
 
   # The SELinux suite of the e2e-fedora job of the test workflow, the only
@@ -212,11 +246,13 @@ jobs:
   # which are not quarantined lose their nightly coverage. The runs of the
   # test workflow still cover the quarantined ones.
   e2e-fedora-selinux:
-    needs: [image, selinuxd-fedora, e2e-test-binary]
+    # It waits for the image and selinuxd after the boot of the VM, see the
+    # e2e-fedora job of the test workflow.
+    needs: e2e-test-binary
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
-      actions: read  # required for waiting for the image, see the e2e-vm action
+      actions: read  # required for waiting for the image and selinuxd, see the wait-for-artifact action
       contents: read  # required for the checkout
     env:
       RUN: ./hack/ci/run-fedora.sh
@@ -226,10 +262,6 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: selinuxd-fedora
-          path: .
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
           name: e2e-test-binary
           path: build
       - id: vm
@@ -237,6 +269,16 @@ jobs:
         with:
           vm: fedora
           skip-on-slow-runner: 'true'
+      # Outside of the workspace, which the VM got synced in when it booted.
+      - uses: ./.github/actions/wait-for-artifact
+        if: steps.vm.outputs.slow-runner != 'true'
+        with:
+          name: selinuxd-fedora
+          job: selinuxd-fedora
+          path: ${{ runner.temp }}/selinuxd
+      - name: Load selinuxd into the VM
+        if: steps.vm.outputs.slow-runner != 'true'
+        run: hack/ci/load-vm-image.sh fedora "$RUNNER_TEMP/selinuxd/selinuxd-fedora.tar"
       - name: Select the test suite and the retries of the whole suite
         if: steps.vm.outputs.slow-runner != 'true'
         run: |

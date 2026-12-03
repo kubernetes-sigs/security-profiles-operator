@@ -373,7 +373,7 @@ func (r *Recorder) processAppArmor(writer io.Writer, mntns uint32) error {
 			Abstract: abstract,
 		}
 	} else {
-		// Special case of CLI recording with --no-proc: We span all mount namespaces.
+		// Special case of CLI recording with --no-proc-start: We span all mount namespaces.
 		mountNamespaces := r.bpfRecorder.AppArmor.GetKnownKeys()
 		if len(mountNamespaces) == 0 {
 			return fmt.Errorf(

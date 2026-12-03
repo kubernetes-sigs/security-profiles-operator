@@ -42,9 +42,10 @@ var (
 	// container, which runs next to it.
 	cgroupContainerIDRegex = regexp.MustCompile(`(crio-conmon-)?([0-9a-f]{64})`)
 
-	// ErrProcessNotFound is the error returned by ContainerIDForPID if the
-	// process path could not be found in /proc.
-	ErrProcessNotFound = errors.New("process not found in cgroup path")
+	// ErrProcessNotFound is the error returned if the files of a process
+	// could not be read from /proc, like by ContainerIDForPID and the
+	// process lookups of the enricher.
+	ErrProcessNotFound = errors.New("process not found")
 
 	// ErrContainerIDNotFound is the error returned by ContainerIDForPID if the
 	// cgroup does not contain any container ID.
