@@ -20,7 +20,9 @@ import (
 	"errors"
 	"os"
 	"path"
+	"slices"
 	"strconv"
+	"strings"
 
 	profilerecordingv1 "sigs.k8s.io/security-profiles-operator/api/profilerecording/v1"
 )
@@ -72,7 +74,7 @@ const (
 	PodNameEnvKey = "POD_NAME"
 
 	// RestrictNamespaceEnvKey is the environment variable key for restricting
-	// the operator to work on only a single Kubernetes namespace.
+	// the operator to a comma separated list of Kubernetes namespaces.
 	RestrictNamespaceEnvKey = "RESTRICT_TO_NAMESPACE"
 
 	// DisableDefaultSPODEnvKey is the environment variable key for not
@@ -291,6 +293,38 @@ func WatchNamespaces() string {
 	}
 
 	return os.Getenv("WATCH_NAMESPACE")
+}
+
+// WatchedNamespaces returns the namespaces of WatchNamespaces, see
+// SplitWatchNamespaces.
+func WatchedNamespaces(operatorNamespace string) []string {
+	return SplitWatchNamespaces(WatchNamespaces(), operatorNamespace)
+}
+
+// SplitWatchNamespaces returns the namespaces of the comma separated list,
+// always including the operator namespace, because the operator has to read
+// its own configuration. An empty list means that all namespaces are watched.
+func SplitWatchNamespaces(namespaces, operatorNamespace string) []string {
+	if namespaces == "" {
+		return nil
+	}
+
+	var res []string
+
+	for ns := range strings.SplitSeq(namespaces, ",") {
+		ns = strings.TrimSpace(ns)
+		if ns == "" || slices.Contains(res, ns) {
+			continue
+		}
+
+		res = append(res, ns)
+	}
+
+	if operatorNamespace != "" && !slices.Contains(res, operatorNamespace) {
+		res = append(res, operatorNamespace)
+	}
+
+	return res
 }
 
 // EnvEnabled returns true if the environment variable is a true boolean, like

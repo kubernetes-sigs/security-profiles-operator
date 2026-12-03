@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,6 +37,11 @@ import (
 )
 
 const reasonInvalidSPODConfig string = "InvalidSeccompSPODConfig"
+
+// allowListRecheckDelay is the delay of checking the seccomp profiles again
+// which changed while the allow lists got enforced, so that the cache can
+// catch up with the change.
+const allowListRecheckDelay = time.Second
 
 // setupAllowList adds the controller which deletes the seccomp profiles that
 // the allow lists of the SPOD reject. It runs in the manager, so that the
@@ -125,10 +131,27 @@ func (r *ReconcileSPOd) reconcileAllowList(
 		}
 	}
 
-	var errs []error
+	var (
+		errs    []error
+		changed bool
+	)
 
 	for _, sp := range rejected {
-		if err := r.client.Delete(ctx, sp); err != nil && !k8serrors.IsNotFound(err) {
+		// The profile was checked as it was listed. The preconditions keep a
+		// profile which got changed or recreated since, for example to fix
+		// it, from getting deleted, which cannot be undone.
+		err := r.client.Delete(ctx, sp, client.Preconditions{
+			UID: new(sp.GetUID()), ResourceVersion: new(sp.GetResourceVersion()),
+		})
+
+		switch {
+		case err == nil, k8serrors.IsNotFound(err):
+		case k8serrors.IsConflict(err):
+			r.log.Info("Not deleting the seccomp profile which changed since it got checked",
+				"name", sp.GetName())
+
+			changed = true
+		default:
 			errs = append(errs, fmt.Errorf("deleting not allowed seccomp profile %s: %w",
 				sp.GetName(), err))
 		}
@@ -136,6 +159,12 @@ func (r *ReconcileSPOd) reconcileAllowList(
 
 	if len(errs) > 0 {
 		return reconcile.Result{}, errors.Join(errs...)
+	}
+
+	// The changed profiles get checked again, the allow lists are not
+	// enforced until then.
+	if changed {
+		return reconcile.Result{RequeueAfter: allowListRecheckDelay}, nil
 	}
 
 	return reconcile.Result{}, r.setEnforcedAllowList(ctx, spod, enforced)

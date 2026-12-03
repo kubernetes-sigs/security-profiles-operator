@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 )
 
@@ -57,6 +58,7 @@ func (e *e2e) testCaseWebhookOptionsChange([]string) {
 	e.logf("Change webhook options")
 
 	whDefault := e.getAllWebhookAttributes()
+	e.checkWatchedNamespacesRestriction(whDefault)
 
 	//nolint:lll // very long patch line
 	whPatch := fmt.Sprintf(
@@ -67,14 +69,20 @@ func (e *e2e) testCaseWebhookOptionsChange([]string) {
 	e.logf("Using patch: %s", whPatch)
 	e.kubectlOperatorNS("patch", "spod", "spod", "-p", whPatch, "--type=merge")
 
+	// The operator keeps restricting the binding webhook to the watched
+	// namespaces, like the default selector.
+	bindingNamespaceSelector := e.withWatchedNamespaces(
+		whBindingNamespaceSelector, whDefault[bindingIdx].namespaceSelector,
+	)
+
 	// check the configured hook
 	whPatchedConfig := e.waitForWebhookAttributes(func(config []*whConfigOutput) bool {
 		return config[bindingIdx].failurePolicy == "Ignore" &&
-			jsonEqual(whBindingNamespaceSelector, config[bindingIdx].namespaceSelector) &&
+			jsonEqual(bindingNamespaceSelector, config[bindingIdx].namespaceSelector) &&
 			jsonEqual(whObjectSelector, config[bindingIdx].objectSelector)
 	})
 	e.Equal("Ignore", whPatchedConfig[bindingIdx].failurePolicy)
-	e.JSONEq(whBindingNamespaceSelector, whPatchedConfig[bindingIdx].namespaceSelector)
+	e.JSONEq(bindingNamespaceSelector, whPatchedConfig[bindingIdx].namespaceSelector)
 	e.JSONEq(whObjectSelector, whPatchedConfig[bindingIdx].objectSelector)
 	// check the other hook did not change
 	e.Equal("Fail", whPatchedConfig[recordingIdx].failurePolicy)
@@ -139,6 +147,62 @@ func (e *e2e) waitForWebhookAttributes(done func([]*whConfigOutput) bool) []*whC
 	}
 
 	return config
+}
+
+// labelSelectorJSON is the part of a label selector which the webhook tests
+// compare.
+type labelSelectorJSON struct {
+	MatchLabels      map[string]string `json:"matchLabels,omitempty"`
+	MatchExpressions []map[string]any  `json:"matchExpressions,omitempty"`
+}
+
+// withWatchedNamespaces returns the expected selector with the restriction to
+// the watched namespaces appended, which the operator adds to the deployed
+// default selector if it is restricted to namespaces, like with the
+// namespace-operator.yaml manifest.
+func (e *e2e) withWatchedNamespaces(expected, deployedDefault string) string {
+	var deployed, selector labelSelectorJSON
+
+	e.Require().NoError(json.Unmarshal([]byte(deployedDefault), &deployed))
+	e.Require().NoError(json.Unmarshal([]byte(expected), &selector))
+
+	for _, expr := range deployed.MatchExpressions {
+		if expr["key"] == "kubernetes.io/metadata.name" && expr["operator"] == "In" {
+			selector.MatchExpressions = append(selector.MatchExpressions, expr)
+		}
+	}
+
+	out, err := json.Marshal(selector)
+	e.Require().NoError(err)
+
+	return string(out)
+}
+
+// checkWatchedNamespacesRestriction asserts that the binding and recording
+// webhooks are restricted to the watched namespaces, if the deployed operator
+// is restricted to namespaces, like with the namespace-operator.yaml
+// manifest.
+func (e *e2e) checkWatchedNamespacesRestriction(config []*whConfigOutput) {
+	restricted := e.kubectlOperatorNS(
+		"get",
+		"deployment",
+		"security-profiles-operator",
+		"--output",
+		`jsonpath={.spec.template.spec.containers[0].env[?(@.name=="RESTRICT_TO_NAMESPACE")].value}`,
+	)
+	if restricted == "" {
+		return
+	}
+
+	for _, idx := range []int{bindingIdx, recordingIdx} {
+		var selector labelSelectorJSON
+
+		e.Require().NoError(json.Unmarshal([]byte(config[idx].namespaceSelector), &selector))
+		e.True(slices.ContainsFunc(selector.MatchExpressions, func(expr map[string]any) bool {
+			return expr["key"] == "kubernetes.io/metadata.name" && expr["operator"] == "In"
+		}), "%s is not restricted to the watched namespaces: %s",
+			config[idx].name, config[idx].namespaceSelector)
+	}
 }
 
 // jsonEqual reports whether both strings are the same JSON document.

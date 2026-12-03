@@ -136,6 +136,16 @@ const (
 	// not exist, has no status yet or is being deleted, so that the webhook
 	// does not record the pods.
 	ReasonEnricherProfileMissing common.ConditionReason = "EnricherProfileMissing"
+	// ReasonRecordingDeleting is the reason of the Ready condition if the
+	// recording is being deleted, so that the recording webhook does not
+	// record new pods anymore. The pods it records already stay recorded.
+	ReasonRecordingDeleting common.ConditionReason = "RecordingDeleting"
+	// ReasonPodsNotLabeledForRecording is the reason of the Ready condition
+	// if the SecurityProfilesOperatorDaemon enables memory optimization and
+	// pods which the recording tracks lack the spo.x-k8s.io/enable-recording
+	// label with the value true, so that the daemons do not see them and they
+	// do not get recorded.
+	ReasonPodsNotLabeledForRecording common.ConditionReason = "PodsNotLabeledForRecording"
 	// ReasonProfileOwnedByOther is the reason of the ProfileConflict
 	// condition if it is true.
 	ReasonProfileOwnedByOther common.ConditionReason = "ProfileOwnedByOther"
@@ -198,15 +208,24 @@ type ProfileRecordingSpec struct {
 
 // ProfileRecordingStatus contains status of the ProfileRecording.
 type ProfileRecordingStatus struct {
-	// The Ready condition reports whether the recording can record, which
-	// depends on a supported combination of kind and recorder, on a valid
-	// podSelector, on a containers list which is not empty, on the recorder,
-	// and SELinux for SelinuxProfile recordings, being enabled in the
-	// SecurityProfilesOperatorDaemon and on the recording webhook selecting
-	// the namespace, by default through the spo.x-k8s.io/enable-recording
-	// label. The ProfileConflict condition reports the profiles which the
-	// recording would write, but which belong to another recording or were
-	// not recorded at all.
+	// The Ready condition reports whether the recording can record new pods.
+	// Its reason is RecordingDeleting while the recording is being deleted,
+	// Unavailable for an unsupported combination of kind and recorder,
+	// InvalidPodSelector for a podSelector which cannot be parsed,
+	// NoContainersSelected for an empty containers list, RecorderDisabled if
+	// the SecurityProfilesOperatorDaemon does not enable the recorder,
+	// SelinuxDisabled if it does not enable SELinux for a SelinuxProfile
+	// recording, EnricherProfileNotAllowed or EnricherProfileMissing if the
+	// log enricher profile of a SeccompProfile recording with the Logs
+	// recorder is rejected by the allow lists or not installed,
+	// NamespaceNotEnabled if the recording webhook does not select the
+	// namespace, by default through the spo.x-k8s.io/enable-recording label,
+	// and PodsNotLabeledForRecording if the SecurityProfilesOperatorDaemon
+	// enables memory optimization and tracked pods lack that label with the
+	// value true.
+	// The ProfileConflict condition reports the profiles which the recording
+	// would write, but which belong to another recording or were not recorded
+	// at all.
 	common.ConditionedStatus `json:",inline"`
 
 	// activeWorkloads lists the workloads currently using this recording. It

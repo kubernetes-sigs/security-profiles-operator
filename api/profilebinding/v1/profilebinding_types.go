@@ -58,12 +58,16 @@ const (
 	// every pod.
 	ReasonInvalidPodSelector common.ConditionReason = "InvalidPodSelector"
 	// ReasonProfileDeleting tells that the profile is being deleted and no
-	// pod uses it anymore, so that the binding webhook rejects the pods
-	// matching the binding.
+	// pod uses it anymore, so that the binding webhook rejects the pods the
+	// binding gets applied to.
 	ReasonProfileDeleting common.ConditionReason = "ProfileDeleting"
 	// ReasonBindingNotEnabled tells that the binding webhook does not select
 	// the namespace of the binding, so that the binding is not applied.
 	ReasonBindingNotEnabled common.ConditionReason = "BindingNotEnabled"
+	// ReasonBindingDeleting tells that the binding is being deleted, so that
+	// the binding webhook does not apply it to new pods anymore. The pods it
+	// got applied to keep their profiles.
+	ReasonBindingDeleting common.ConditionReason = "BindingDeleting"
 )
 
 // ProfileBindingSpec defines the desired state of ProfileBinding.
@@ -101,8 +105,14 @@ type ProfileRef struct {
 
 // ProfileBindingStatus contains status of the Profilebinding.
 type ProfileBindingStatus struct {
-	// The Ready condition reports whether the referenced profile exists and
-	// is installed, and whether the podSelector is valid.
+	// The Ready condition reports whether the binding gets applied to new
+	// pods. Its reason is BindingDeleting while the binding is being deleted,
+	// InvalidPodSelector for a podSelector which cannot be parsed,
+	// BindingNotEnabled if the binding webhook does not select the namespace,
+	// Unavailable if the referenced profile does not exist,
+	// ProfileKindDisabled if the SecurityProfilesOperatorDaemon disables its
+	// kind, ProfileNotInstalled if it is not installed and ProfileDeleting if
+	// it is being deleted and no pod uses it anymore.
 	common.ConditionedStatus `json:",inline"`
 
 	// activeWorkloads lists the workloads currently using this binding. It

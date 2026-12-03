@@ -137,6 +137,17 @@ func (r *bindingStatusReconciler) Reconcile(
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 
+	// The binding webhook skips a binding which is being deleted for every
+	// new pod. The deletion bumps the generation, so it gets reconciled.
+	if !binding.GetDeletionTimestamp().IsZero() {
+		condition := common.Unavailable(
+			"the binding is being deleted, so it is not applied to new pods anymore",
+		)
+		condition.Reason = string(profilebindingapi.ReasonBindingDeleting)
+
+		return reconcile.Result{}, r.setCondition(ctx, req, &condition)
+	}
+
 	// The binding webhook skips a binding with an invalid selector for every
 	// pod, whatever the state of its profile.
 	if _, err := metav1.LabelSelectorAsSelector(binding.Spec.PodSelector); err != nil {
@@ -220,7 +231,7 @@ func (r *bindingStatusReconciler) readyCondition(
 
 		return notReady(
 			profilebindingapi.ReasonProfileNotInstalled,
-			"has no status yet, so pods matching the binding are rejected",
+			"has no status yet, so the pods the binding gets applied to are rejected",
 		), nil
 	}
 
@@ -241,7 +252,7 @@ func (r *bindingStatusReconciler) readyCondition(
 	if profileDeleting(profile) {
 		return notReady(
 			profilebindingapi.ReasonProfileDeleting,
-			"is being deleted, so pods matching the binding are rejected",
+			"is being deleted, so the pods the binding gets applied to are rejected",
 		), nil
 	}
 

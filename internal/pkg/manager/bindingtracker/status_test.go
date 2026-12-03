@@ -63,6 +63,7 @@ func TestBindingStatusReportsProfile(t *testing.T) {
 		objs        []client.Object
 		podSelector *metav1.LabelSelector
 		isOpenShift bool
+		deleting    bool
 		wantReason  common.ConditionReason
 		wantMessage string
 	}{
@@ -112,9 +113,20 @@ func TestBindingStatusReportsProfile(t *testing.T) {
 			wantMessage: "AppArmorProfile profile is not installed, its status is Error",
 		},
 		"profile without status": {
-			kind:       profilebindingapi.ProfileBindingKindSeccompProfile,
-			objs:       []client.Object{&seccompprofileapi.SeccompProfile{ObjectMeta: meta}},
-			wantReason: profilebindingapi.ReasonProfileNotInstalled,
+			kind:        profilebindingapi.ProfileBindingKindSeccompProfile,
+			objs:        []client.Object{&seccompprofileapi.SeccompProfile{ObjectMeta: meta}},
+			wantReason:  profilebindingapi.ReasonProfileNotInstalled,
+			wantMessage: "SeccompProfile profile has no status yet, so the pods the binding gets applied to are rejected",
+		},
+		// The webhook skips a binding which is being deleted for new pods,
+		// also if its profile is installed.
+		"binding being deleted": {
+			kind: profilebindingapi.ProfileBindingKindSeccompProfile,
+			objs: []client.Object{&seccompprofileapi.SeccompProfile{
+				ObjectMeta: meta, Status: seccompprofileapi.SeccompProfileStatus{StatusBase: installed},
+			}},
+			deleting:   true,
+			wantReason: profilebindingapi.ReasonBindingDeleting,
 		},
 		"apparmor disabled": {
 			kind: profilebindingapi.ProfileBindingKindAppArmorProfile,
@@ -198,7 +210,7 @@ func TestBindingStatusReportsProfile(t *testing.T) {
 				Status: seccompprofileapi.SeccompProfileStatus{StatusBase: installed},
 			}},
 			wantReason:  profilebindingapi.ReasonProfileDeleting,
-			wantMessage: "SeccompProfile profile is being deleted, so pods matching the binding are rejected",
+			wantMessage: "SeccompProfile profile is being deleted, so the pods the binding gets applied to are rejected",
 		},
 		// The webhook keeps binding a profile which pods still use.
 		"profile in use being deleted": {
@@ -285,6 +297,11 @@ func TestBindingStatusReportsProfile(t *testing.T) {
 				Status: profilebindingapi.ProfileBindingStatus{
 					ActiveWorkloads: []string{"default/pod"},
 				},
+			}
+
+			if tc.deleting {
+				binding.DeletionTimestamp = new(metav1.Now())
+				binding.Finalizers = []string{"active-workload-lock"}
 			}
 
 			statusUpdates := 0

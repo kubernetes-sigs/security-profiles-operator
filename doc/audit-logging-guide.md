@@ -297,12 +297,13 @@ them since [kubectl debug: add label for debugger pod](https://github.com/kubern
 so the node debugging sessions of an older client do not get a request UID.
 
 Other clients label their debug pods differently, for example `oc debug` of
-OpenShift uses `debug.openshift.io/managed-by: oc-debug`. Change the
+OpenShift uses `debug.openshift.io/managed-by: oc-debug`. On OpenShift, the
+operator selects the pods with that label by default instead. Change the
 `objectSelector` of the webhook in its `spec.webhook.options` entry of the
-SPOD for them. Its `objectSelector` replaces the default one. A label selector
-requires all of its labels, so the webhook then catches the pods of the new
-selector instead of the ones of `kubectl debug`. For example, to catch
-`oc debug` pods instead:
+SPOD for other clients. Its `objectSelector` replaces the default one. A label
+selector requires all of its labels, so the webhook then catches the pods of
+the new selector instead of the default ones. For example, to catch
+`kubectl debug` pods on OpenShift:
 
 ```yaml
 spec:
@@ -311,13 +312,11 @@ spec:
       - name: nodedebuggingpod.spo.io
         objectSelector:
           matchLabels:
-            debug.openshift.io/managed-by: oc-debug
+            app.kubernetes.io/managed-by: kubectl-debug
 ```
 
-The OpenShift manifests of this repository, `deploy/openshift-dev.yaml` and
-`deploy/openshift-downstream.yaml`, already set this entry, an installation
-through OLM does not, see
-[Configure the webhooks](configuration.md#configure-the-webhooks).
+See [Configure the webhooks](configuration.md#configure-the-webhooks) for the
+other webhook options.
 
 ### Limit the webhooks to some namespaces
 

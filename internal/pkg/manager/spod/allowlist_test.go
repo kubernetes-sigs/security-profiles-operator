@@ -238,6 +238,50 @@ func TestReconcileAllowListDeleteErrors(t *testing.T) {
 	}
 }
 
+// A profile which changed since it got listed, for example because it got
+// fixed, must not get deleted, and gets checked again.
+func TestReconcileAllowListDeletesCheckedVersion(t *testing.T) {
+	t.Parallel()
+
+	spod := testSPOD()
+	spod.Spec.Security.AllowedSyscalls = []string{"read"}
+
+	var preconditions []metav1.Preconditions
+
+	funcs := &interceptor.Funcs{
+		Delete: func(
+			_ context.Context, _ client.WithWatch, obj client.Object, opts ...client.DeleteOption,
+		) error {
+			deleteOpts := &client.DeleteOptions{}
+			deleteOpts.ApplyOptions(opts)
+			require.NotNil(t, deleteOpts.Preconditions)
+			require.Equal(t, obj.GetUID(), *deleteOpts.Preconditions.UID)
+			require.Equal(t, obj.GetResourceVersion(), *deleteOpts.Preconditions.ResourceVersion)
+			preconditions = append(preconditions, *deleteOpts.Preconditions)
+
+			return apierrors.NewConflict(
+				schema.GroupResource{Resource: "seccompprofiles"}, obj.GetName(), errTest,
+			)
+		},
+	}
+
+	profile := allowListProfile("forbidden", "", "read", "write")
+	profile.UID = "uid"
+
+	r, cl, _ := newReconcileTest(t, spod, funcs, profile)
+
+	res, err := r.reconcileAllowList(t.Context(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: config.SPOdName, Namespace: testNamespace},
+	})
+	require.NoError(t, err)
+	require.Equal(t, allowListRecheckDelay, res.RequeueAfter)
+	require.Len(t, preconditions, 1)
+	require.Equal(t, []string{"forbidden"}, remainingProfiles(t, cl))
+
+	_, enforced := enforcedAllowList(t, cl)
+	require.False(t, enforced)
+}
+
 func enforcedAllowList(t *testing.T, cl client.Client) (string, bool) {
 	t.Helper()
 

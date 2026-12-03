@@ -205,6 +205,7 @@ func (r *RecorderReconciler) recordingWebhookSelectors(
 
 	namespaceSelector, objectSelector := bindata.RecordingWebhookSelectors(
 		spod.Spec.Webhook.Options, ptr.Deref(spod.Spec.Webhook.StaticConfig, false),
+		config.WatchedNamespaces(r.namespace),
 	)
 
 	return &recordingSelectors{

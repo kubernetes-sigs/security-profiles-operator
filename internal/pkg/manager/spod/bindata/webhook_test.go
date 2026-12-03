@@ -368,6 +368,70 @@ func TestWebhook_getWebhookConfig(t *testing.T) {
 	require.Len(t, webhookConfig.Webhooks, 4)
 }
 
+// The node debugging pods of oc debug node carry another label than the ones
+// of kubectl debug node, so the webhook selects them by default on OpenShift,
+// unless the webhook options of the SPOD select other pods.
+func TestWebhookNodeDebuggingPodSelector(t *testing.T) {
+	t.Parallel()
+
+	userSelector := &metav1.LabelSelector{MatchLabels: map[string]string{"debug": "pod"}}
+
+	for _, tc := range []struct {
+		name         string
+		caInjectType CAInjectType
+		opts         []spodapi.WebhookOptions
+		want         *metav1.LabelSelector
+	}{
+		{
+			name:         "cert-manager",
+			caInjectType: CAInjectTypeCertManager,
+			want:         &objectSelectorNodeDebuggingPod,
+		},
+		{
+			name:         "OpenShift",
+			caInjectType: CAInjectTypeOpenShift,
+			want: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"debug.openshift.io/managed-by": "oc-debug"},
+			},
+		},
+		{
+			name:         "OpenShift with webhook options",
+			caInjectType: CAInjectTypeOpenShift,
+			opts: []spodapi.WebhookOptions{
+				{Name: nodeDebuggingPodMetadata.name, ObjectSelector: userSelector},
+			},
+			want: userSelector,
+		},
+		// Options of other webhooks keep the default.
+		{
+			name:         "OpenShift with options of another webhook",
+			caInjectType: CAInjectTypeOpenShift,
+			opts: []spodapi.WebhookOptions{
+				{Name: binding.name, FailurePolicy: new(admissionregv1.Ignore)},
+			},
+			want: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"debug.openshift.io/managed-by": "oc-debug"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			w := GetWebhook(
+				logr.Discard(), "spo-ns", tc.opts, "image", corev1.PullAlways,
+				tc.caInjectType, nil, nil, true, nil,
+			)
+			hook := w.config.Webhooks[nodeDebuggingPodMetadata.index]
+			require.Equal(t, nodeDebuggingPodMetadata.name, hook.Name)
+			require.Equal(t, tc.want, hook.ObjectSelector)
+		})
+	}
+
+	// The shared default is not changed.
+	require.Equal(t, map[string]string{"app.kubernetes.io/managed-by": "kubectl-debug"},
+		objectSelectorNodeDebuggingPod.MatchLabels)
+}
+
 // TestApplyWebhookOptionsKeepsOperatorNamespaceExcluded covers a custom binding
 // namespace selector. It used to replace the whole selector and with it the
 // operator namespace exclusion, so binding applied to the operator's own pods.
@@ -417,12 +481,90 @@ func TestApplyWebhookOptionsKeepsOperatorNamespaceExcluded(t *testing.T) {
 		cfg.Webhooks[binding.index].NamespaceSelector.MatchExpressions)
 }
 
+// TestWebhookRestrictedToWatchedNamespaces asserts that the binding and
+// recording webhooks only select the watched namespaces, whatever the webhook
+// options say, while the other webhooks are not restricted.
+func TestWebhookRestrictedToWatchedNamespaces(t *testing.T) {
+	t.Parallel()
+
+	watched := []string{"team-a", "spo-ns"}
+	restriction := metav1.LabelSelectorRequirement{
+		Key:      corev1.LabelMetadataName,
+		Operator: metav1.LabelSelectorOpIn,
+		Values:   watched,
+	}
+	exclusion := metav1.LabelSelectorRequirement{
+		Key:      corev1.LabelMetadataName,
+		Operator: metav1.LabelSelectorOpNotIn,
+		Values:   []string{"spo-ns"},
+	}
+	userSelector := &metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}}
+
+	w := GetWebhook(
+		logr.Discard(), "spo-ns", []spodapi.WebhookOptions{
+			{Name: binding.name, NamespaceSelector: userSelector},
+		}, "image", corev1.PullAlways, CAInjectTypeCertManager, nil, nil, true, watched,
+	)
+
+	bindingSelector := w.config.Webhooks[binding.index].NamespaceSelector
+	require.Equal(t, userSelector.MatchLabels, bindingSelector.MatchLabels)
+	require.Equal(t,
+		[]metav1.LabelSelectorRequirement{exclusion, restriction},
+		bindingSelector.MatchExpressions,
+	)
+	require.Empty(t, userSelector.MatchExpressions)
+
+	require.Equal(t,
+		[]metav1.LabelSelectorRequirement{exclusion, restriction},
+		w.validatingConfig.Webhooks[bindingImageUpdate.index].NamespaceSelector.MatchExpressions,
+	)
+
+	recordingSelector := w.config.Webhooks[recording.index].NamespaceSelector
+	require.Equal(t,
+		append(slices.Clone(requireLabel(EnableRecordingLabel).MatchExpressions), restriction),
+		recordingSelector.MatchExpressions,
+	)
+
+	// The exec metadata webhooks do not depend on bindings or recordings.
+	require.Equal(t,
+		excludeSystemNamespaces("spo-ns"),
+		w.config.Webhooks[execMetadata.index].NamespaceSelector,
+	)
+	require.Nil(t, w.config.Webhooks[nodeDebuggingPodMetadata.index].NamespaceSelector)
+
+	// The daemon gets the same recording selector, but not for a static
+	// configuration, which the operator leaves alone.
+	namespaceSelector, _ := RecordingWebhookSelectors(nil, false, watched)
+	require.Equal(t, recordingSelector, namespaceSelector)
+
+	namespaceSelector, _ = RecordingWebhookSelectors(nil, true, watched)
+	require.Equal(t, requireLabel(EnableRecordingLabel), namespaceSelector)
+
+	// The deployed configuration does not need an update, but one which
+	// selects all namespaces does.
+	c := webhookTestClient(t)
+	require.NoError(t, w.Create(t.Context(), c))
+
+	needsUpdate, err := w.NeedsUpdate(t.Context(), c)
+	require.NoError(t, err)
+	require.False(t, needsUpdate)
+
+	unrestricted := GetWebhook(
+		logr.Discard(), "spo-ns", []spodapi.WebhookOptions{
+			{Name: binding.name, NamespaceSelector: userSelector},
+		}, "image", corev1.PullAlways, CAInjectTypeCertManager, nil, nil, true, nil,
+	)
+	needsUpdate, err = unrestricted.NeedsUpdate(t.Context(), c)
+	require.NoError(t, err)
+	require.True(t, needsUpdate)
+}
+
 // TestRecordingWebhookSelectors asserts that the daemon gets the selectors
 // the recording webhook is configured with.
 func TestRecordingWebhookSelectors(t *testing.T) {
 	t.Parallel()
 
-	namespaceSelector, objectSelector := RecordingWebhookSelectors(nil, false)
+	namespaceSelector, objectSelector := RecordingWebhookSelectors(nil, false, nil)
 	require.Equal(t, requireLabel(EnableRecordingLabel), namespaceSelector)
 	require.Equal(t, &excludeOperatorPods, objectSelector)
 	require.NotSame(t, &excludeOperatorPods, objectSelector)
@@ -438,7 +580,7 @@ func TestRecordingWebhookSelectors(t *testing.T) {
 		},
 	}
 
-	namespaceSelector, objectSelector = RecordingWebhookSelectors(opts, false)
+	namespaceSelector, objectSelector = RecordingWebhookSelectors(opts, false, nil)
 	require.Equal(t, userSelector, namespaceSelector)
 	require.NotSame(t, userSelector, namespaceSelector)
 
@@ -452,7 +594,7 @@ func TestRecordingWebhookSelectors(t *testing.T) {
 	// A selector which excludes them already does not get a duplicate.
 	_, excluding := RecordingWebhookSelectors([]spodapi.WebhookOptions{
 		{Name: RecordingWebhookName, ObjectSelector: &excludeOperatorPods},
-	}, false)
+	}, false, nil)
 	require.Equal(t, &excludeOperatorPods, excluding)
 
 	// They are the ones of the webhook which the operator deploys.
@@ -466,12 +608,13 @@ func TestRecordingWebhookSelectors(t *testing.T) {
 		nil,
 		nil,
 		false,
+		nil,
 	)
 	require.Equal(t, webhook.RecordingNamespaceSelector(), namespaceSelector)
 	require.Equal(t, webhook.config.Webhooks[recording.index].ObjectSelector, objectSelector)
 
 	// The operator does not apply the options to a static configuration.
-	namespaceSelector, objectSelector = RecordingWebhookSelectors(opts, true)
+	namespaceSelector, objectSelector = RecordingWebhookSelectors(opts, true, nil)
 	require.Equal(t, requireLabel(EnableRecordingLabel), namespaceSelector)
 	require.Equal(t, &excludeOperatorPods, objectSelector)
 }
@@ -481,7 +624,7 @@ func TestWebhook_DeploymentSecurityContext(t *testing.T) {
 
 	sut := GetWebhook(
 		logr.Discard(), "test-ns", nil, "image", corev1.PullAlways,
-		CAInjectTypeCertManager, nil, nil, false,
+		CAInjectTypeCertManager, nil, nil, false, nil,
 	)
 
 	podSpec := sut.deployment.Spec.Template.Spec
@@ -577,7 +720,7 @@ func newTestWebhook(t *testing.T, tolerations []corev1.Toleration) *Webhook {
 
 	return GetWebhook(
 		logr.Discard(), "spo-ns", nil, "image", corev1.PullAlways,
-		CAInjectTypeCertManager, tolerations, nil, false,
+		CAInjectTypeCertManager, tolerations, nil, false, nil,
 	)
 }
 
@@ -796,7 +939,7 @@ func TestWebhook_DeploymentUpdate(t *testing.T) {
 	// An image change is detected as well.
 	image := GetWebhook(
 		logr.Discard(), "spo-ns", nil, "new-image", corev1.PullAlways,
-		CAInjectTypeCertManager, nil, nil, false,
+		CAInjectTypeCertManager, nil, nil, false, nil,
 	)
 	needsUpdate, err = image.NeedsUpdate(ctx, c)
 	require.NoError(t, err)
@@ -993,7 +1136,7 @@ func TestWebhook_NeedsUpdateOnAKS(t *testing.T) {
 			webhook := func(opts []spodapi.WebhookOptions) *Webhook {
 				return GetWebhook(
 					logr.Discard(), "spo-ns", opts, "image", corev1.PullAlways,
-					CAInjectTypeCertManager, nil, nil, false,
+					CAInjectTypeCertManager, nil, nil, false, nil,
 				)
 			}
 
@@ -1169,7 +1312,7 @@ func TestWebhook_BindingWarnings(t *testing.T) {
 	newWebhook := func(opts ...spodapi.WebhookOptions) *Webhook {
 		return GetWebhook(
 			logr.Discard(), "spo-ns", opts, "image", corev1.PullAlways,
-			CAInjectTypeCertManager, nil, nil, false,
+			CAInjectTypeCertManager, nil, nil, false, nil,
 		)
 	}
 
@@ -1225,7 +1368,7 @@ func TestWebhook_BindingOptionsApplyToImageUpdates(t *testing.T) {
 				NamespaceSelector: userSelector,
 				ObjectSelector:    objectSelector,
 			},
-		}, "image", corev1.PullAlways, CAInjectTypeCertManager, nil, nil, false,
+		}, "image", corev1.PullAlways, CAInjectTypeCertManager, nil, nil, false, nil,
 	)
 
 	hook := w.validatingConfig.Webhooks[bindingImageUpdate.index]

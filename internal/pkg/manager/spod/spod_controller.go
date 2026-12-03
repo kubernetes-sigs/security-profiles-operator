@@ -823,7 +823,9 @@ func (r *ReconcileSPOd) recordingNamespaceSelector(
 		return selector, nil
 	}
 
-	selector, _ = bindata.RecordingWebhookSelectors(spod.Spec.Webhook.Options, static)
+	// The static configuration is not restricted to the watched namespaces
+	// either.
+	selector, _ = bindata.RecordingWebhookSelectors(spod.Spec.Webhook.Options, static, nil)
 
 	return selector, nil
 }
@@ -1898,6 +1900,7 @@ func (r *ReconcileSPOd) getConfiguredWebook(cfg *spodapi.SecurityProfilesOperato
 		webhookTolerations,
 		cfg.Spec.ImagePullSecrets,
 		r.isExecMetadataEnabled(cfg),
+		config.WatchedNamespaces(r.namespace),
 	)
 	webhook.UseDaemonPriorityClass(cfg.Spec.Scheduling.PriorityClassName)
 

@@ -189,6 +189,13 @@ var (
 			"app.kubernetes.io/managed-by": "kubectl-debug",
 		},
 	}
+	// objectSelectorOpenShiftNodeDebuggingPod selects the pods of oc debug
+	// node, which OpenShift labels differently than kubectl debug node.
+	objectSelectorOpenShiftNodeDebuggingPod = metav1.LabelSelector{
+		MatchLabels: map[string]string{
+			"debug.openshift.io/managed-by": "oc-debug",
+		},
+	}
 
 	// excludeOperatorPods keeps a webhook off the operator's own pods, which
 	// must not depend on the webhook being up to start. It matches a pod label,
@@ -339,6 +346,38 @@ func withOperatorNamespaceExcluded(
 	return selector
 }
 
+// withWatchedNamespacesOnly restricts the namespace selector to the watched
+// namespaces, if the operator is restricted to namespaces, see
+// config.WatchedNamespaces. The operator watches the bindings, recordings and
+// pods of these namespaces only, so the binding and recording webhooks must
+// not change the pods of other namespaces either: their pods would run with
+// the profiles of bindings which nothing tracks, or with the logging profile
+// of recordings which no daemon records. Like the operator namespace
+// exclusion, the webhook options cannot lift it.
+func withWatchedNamespacesOnly(selector **metav1.LabelSelector, watchedNamespaces []string) {
+	if len(watchedNamespaces) == 0 {
+		return
+	}
+
+	if *selector == nil {
+		*selector = &metav1.LabelSelector{}
+	}
+
+	restriction := metav1.LabelSelectorRequirement{
+		Key:      corev1.LabelMetadataName,
+		Operator: metav1.LabelSelectorOpIn,
+		Values:   slices.Clone(watchedNamespaces),
+	}
+
+	restricted := slices.ContainsFunc(
+		(*selector).MatchExpressions,
+		func(r metav1.LabelSelectorRequirement) bool { return reflect.DeepEqual(r, restriction) },
+	)
+	if !restricted {
+		(*selector).MatchExpressions = append((*selector).MatchExpressions, restriction)
+	}
+}
+
 const (
 	// EnableRecordingLabel this label can be applied to a namespace or a pod
 	// in order to enable profile recording.
@@ -417,6 +456,7 @@ func GetWebhook(
 	tolerations []corev1.Toleration,
 	imagePullSecrets []corev1.LocalObjectReference,
 	execMetadataWebhookEnabled bool,
+	watchedNamespaces []string,
 ) *Webhook {
 	deployment := webhookDeployment.DeepCopy()
 	deployment.Namespace = namespace
@@ -458,17 +498,22 @@ func GetWebhook(
 			certManagerInjectAnnotation: certManagerCA,
 		}
 	case CAInjectTypeOpenShift:
-		// if there's any OCP specific webhook opts, apply them here
 		cfg.Annotations = map[string]string{
 			"service.beta.openshift.io/inject-cabundle": "true",
 		}
 		service.Annotations = map[string]string{
 			openshiftCertAnnotation: webhookServerCert,
 		}
+
+		// The webhook options of the SPOD can still select other pods.
+		if execMetadataWebhookEnabled {
+			cfg.Webhooks[nodeDebuggingPodMetadata.index].ObjectSelector = objectSelectorOpenShiftNodeDebuggingPod.DeepCopy()
+		}
 	}
 
 	// then apply the user-specified opts
 	applyWebhookOptions(cfg, webhookOpts, namespace)
+	restrictToWatchedNamespaces(cfg, watchedNamespaces)
 
 	valCfg := getValidatingWebhookConfig(namespace).DeepCopy()
 	for i := range valCfg.Webhooks {
@@ -476,6 +521,9 @@ func GetWebhook(
 	}
 
 	applyBindingOptions(&valCfg.Webhooks[bindingImageUpdate.index], webhookOpts, namespace)
+	withWatchedNamespacesOnly(
+		&valCfg.Webhooks[bindingImageUpdate.index].NamespaceSelector, watchedNamespaces,
+	)
 
 	switch caInjectType {
 	case CAInjectTypeCertManager:
@@ -517,16 +565,18 @@ func (w *Webhook) RecordingNamespaceSelector() *metav1.LabelSelector {
 
 // RecordingWebhookSelectors returns the namespace and the object selector of
 // the recording webhook as the operator deploys it, with the webhook options of
-// the SPOD applied unless the webhook configuration is static, which the
-// operator leaves alone. A nil selector selects everything. The pod author
-// controls the recording annotations of the pods the webhook does not apply
-// to, so the daemon checks the selectors as well.
+// the SPOD applied and restricted to the watched namespaces, see
+// GetWebhook, unless the webhook configuration is static, which the operator
+// leaves alone. A nil selector selects everything. The pod author controls the
+// recording annotations of the pods the webhook does not apply to, so the
+// daemon checks the selectors as well.
 func RecordingWebhookSelectors(
-	opts []spodapi.WebhookOptions, static bool,
+	opts []spodapi.WebhookOptions, static bool, watchedNamespaces []string,
 ) (namespaceSelector, objectSelector *metav1.LabelSelector) {
 	cfg := getWebhookConfig(false, "").DeepCopy()
 	if !static {
 		applyWebhookOptions(cfg, opts, "")
+		restrictToWatchedNamespaces(cfg, watchedNamespaces)
 	}
 
 	hook := &cfg.Webhooks[recording.index]
@@ -746,6 +796,7 @@ func spodRecordingWebhook(
 
 	namespaceSelector, objectSelector := RecordingWebhookSelectors(
 		spod.Spec.Webhook.Options, ptr.Deref(spod.Spec.Webhook.StaticConfig, false),
+		config.WatchedNamespaces(operatorNamespace),
 	)
 
 	return &admissionregv1.MutatingWebhook{
@@ -854,6 +905,19 @@ func applyWebhookOptions(
 					&hook.FailurePolicy, &hook.NamespaceSelector, &hook.ObjectSelector,
 				)
 			}
+		}
+	}
+}
+
+// restrictToWatchedNamespaces restricts the binding and recording webhooks to
+// the watched namespaces, see withWatchedNamespacesOnly.
+func restrictToWatchedNamespaces(
+	cfg *admissionregv1.MutatingWebhookConfiguration, watchedNamespaces []string,
+) {
+	for i := range cfg.Webhooks {
+		hook := &cfg.Webhooks[i]
+		if hook.Name == binding.name || hook.Name == recording.name {
+			withWatchedNamespacesOnly(&hook.NamespaceSelector, watchedNamespaces)
 		}
 	}
 }

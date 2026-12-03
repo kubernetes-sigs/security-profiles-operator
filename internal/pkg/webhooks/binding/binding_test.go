@@ -2171,6 +2171,207 @@ func TestUpdatePodUninstalledProfileLosesConflict(t *testing.T) {
 	require.Equal(t, installed.GetProfileName(), *sc.AppArmorProfile.LocalhostProfile)
 }
 
+// TestUpdatePodProfileWithoutStatusLosesConflict verifies that a binding to a
+// profile without status only rejects the pod if it gets applied, and not if
+// it loses against an older binding of the same kind.
+func TestUpdatePodProfileWithoutStatusLosesConflict(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		bindings    []profilebindingapi.ProfileBinding
+		lookupFails bool
+		wantDenied  string
+	}{
+		{
+			name: "image binding loses",
+			bindings: []profilebindingapi.ProfileBinding{
+				seccompBinding("newer", "pending", "foo", 2),
+				seccompBinding("older", "installed", "foo", 1),
+			},
+		},
+		{
+			name: "wildcard binding loses",
+			bindings: []profilebindingapi.ProfileBinding{
+				seccompBinding("newer", "pending", profilebindingapi.SelectAllContainersImage, 2),
+				seccompBinding("older", "installed", profilebindingapi.SelectAllContainersImage, 1),
+			},
+		},
+		{
+			name: "image binding wins",
+			bindings: []profilebindingapi.ProfileBinding{
+				seccompBinding("newer", "installed", "foo", 2),
+				seccompBinding("older", "pending", "foo", 1),
+			},
+			wantDenied: "profile binding older binds SeccompProfile pending, which is not installed yet",
+		},
+		{
+			name: "wildcard binding wins",
+			bindings: []profilebindingapi.ProfileBinding{
+				seccompBinding("newer", "installed", profilebindingapi.SelectAllContainersImage, 2),
+				seccompBinding("older", "pending", profilebindingapi.SelectAllContainersImage, 1),
+			},
+			wantDenied: "profile binding older binds SeccompProfile pending, which is not installed yet",
+		},
+		// A failing lookup of a later binding does not hide why the pod
+		// gets rejected anyway.
+		{
+			name: "image binding applied before a failing lookup",
+			bindings: []profilebindingapi.ProfileBinding{
+				seccompBinding("newer", "broken", profilebindingapi.SelectAllContainersImage, 2),
+				seccompBinding("older", "pending", "foo", 1),
+			},
+			lookupFails: true,
+			wantDenied:  "profile binding older binds SeccompProfile pending, which is not installed yet",
+		},
+		{
+			name: "wildcard binding won before a failing lookup",
+			bindings: []profilebindingapi.ProfileBinding{
+				seccompBinding("newer", "broken", "foo", 2),
+				seccompBinding("older", "pending", profilebindingapi.SelectAllContainersImage, 1),
+			},
+			lookupFails: true,
+			wantDenied:  "profile binding older binds SeccompProfile pending, which is not installed yet",
+		},
+		{
+			name: "binding to a partial profile applied before a failing lookup",
+			bindings: []profilebindingapi.ProfileBinding{
+				seccompBinding("newer", "broken", profilebindingapi.SelectAllContainersImage, 2),
+				seccompBinding("older", "partial", "foo", 1),
+			},
+			lookupFails: true,
+			wantDenied:  "profile binding older binds SeccompProfile partial: profile is a partial profile",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mock := &bindingfakes.FakeImpl{}
+			mock.GetSeccompProfileStub = func(
+				ctx context.Context, key types.NamespacedName,
+			) (*seccompprofileapi.SeccompProfile, error) {
+				switch key.Name {
+				case "pending":
+					return &seccompprofileapi.SeccompProfile{
+						ObjectMeta: metav1.ObjectMeta{Name: key.Name},
+					}, nil
+				case "partial":
+					return &seccompprofileapi.SeccompProfile{
+						ObjectMeta: metav1.ObjectMeta{Name: key.Name},
+						Status: seccompprofileapi.SeccompProfileStatus{
+							StatusBase: profilebaseapi.StatusBase{
+								Status: secprofnodestatusapi.ProfileStatePartial,
+							},
+						},
+					}, nil
+				case "broken":
+					return nil, errTest
+				}
+
+				return localhostSeccompProfiles(ctx, key)
+			}
+
+			pod, warnings, resp := newTestBinder(t, mock).updatePod(
+				t.Context(),
+				tc.bindings,
+				&admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+					Operation: admissionv1.Create,
+					Object:    rawObject(t, testPod),
+				}},
+			)
+
+			if !tc.lookupFails {
+				require.Len(t, warnings, 1)
+				require.Contains(t, warnings[0], "profile binding newer was not applied")
+			}
+
+			if tc.wantDenied != "" {
+				require.NotNil(t, resp)
+				require.False(t, resp.Allowed)
+				require.Contains(t, resp.Result.Message, tc.wantDenied)
+
+				return
+			}
+
+			require.Nil(t, resp)
+
+			profile := pod.Spec.SecurityContext
+			if sc := pod.Spec.Containers[0].SecurityContext; sc != nil {
+				profile = &corev1.PodSecurityContext{SeccompProfile: sc.SeccompProfile}
+			}
+
+			require.NotNil(t, profile)
+			require.NotNil(t, profile.SeccompProfile)
+			require.Equal(t, "installed", *profile.SeccompProfile.LocalhostProfile)
+		})
+	}
+}
+
+// A binding which loses against an older one does not look up its profile.
+// Waiting for its status used to spend the lookup time of the bindings after
+// it, so that a binding whose profile shows up a moment later got skipped as
+// missing, and the pod started without that profile for good.
+func TestUpdatePodLosingBindingDoesNotDelayOthers(t *testing.T) {
+	t.Parallel()
+
+	var lateLookups, pendingLookups int
+
+	mock := &bindingfakes.FakeImpl{}
+	mock.GetSeccompProfileStub = func(
+		ctx context.Context, key types.NamespacedName,
+	) (*seccompprofileapi.SeccompProfile, error) {
+		switch key.Name {
+		case "pending":
+			pendingLookups++
+
+			return &seccompprofileapi.SeccompProfile{
+				ObjectMeta: metav1.ObjectMeta{Name: key.Name},
+			}, nil
+		case "late":
+			// Two lookups are all a binding gets without any time left.
+			lateLookups++
+			if lateLookups < 5 {
+				return nil, kerrors.NewNotFound(
+					seccompprofileapi.GroupVersion.WithResource("seccompprofiles").GroupResource(),
+					key.Name,
+				)
+			}
+		}
+
+		return localhostSeccompProfiles(ctx, key)
+	}
+
+	pod := testPod.DeepCopy()
+	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "bar", Image: "bar"})
+
+	mutated, warnings, resp := newTestBinder(t, mock).updatePod(
+		t.Context(),
+		[]profilebindingapi.ProfileBinding{
+			seccompBinding("late", "late", "bar", 3),
+			seccompBinding("losing", "pending", "foo", 2),
+			seccompBinding("winning", "installed", "foo", 1),
+		},
+		&admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Operation: admissionv1.Create,
+			Object:    rawObject(t, pod),
+		}},
+	)
+
+	require.Nil(t, resp)
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], "profile binding losing was not applied")
+
+	profiles := map[string]string{}
+
+	for _, c := range mutated.Spec.Containers {
+		require.NotNil(t, c.SecurityContext, c.Name)
+		profiles[c.Name] = *c.SecurityContext.SeccompProfile.LocalhostProfile
+	}
+
+	require.Equal(t, map[string]string{"container": "installed", "bar": "late"}, profiles)
+	require.Zero(t, pendingLookups)
+}
+
 // Bindings which cannot change the pod do not look up their profile, so that
 // a profile without status does not reject pods the binding does not bind, and
 // a binding which is being deleted does not apply to new pods anymore.
