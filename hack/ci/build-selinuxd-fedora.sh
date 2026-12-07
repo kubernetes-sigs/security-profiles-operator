@@ -27,5 +27,5 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SELINUXD_DIR=$(mktemp -d)
 trap 'rm -rf "$SELINUXD_DIR"' EXIT
 
-DOCKERFILE=$("$ROOT/hack/selinuxd-context.sh" fedora "$SELINUXD_DIR")
+DOCKERFILE=$("$ROOT/hack/selinuxd-context.sh" "$SELINUXD_DIR")
 podman build -f "$DOCKERFILE" -t "$IMAGE" "$SELINUXD_DIR"

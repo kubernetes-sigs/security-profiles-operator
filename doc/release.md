@@ -745,10 +745,8 @@ and fails the job before anything is signed, unless:
   workflow of the tag,
 - otherwise, the ref is `main` and the run is for a push, by `build.yml`,
   which gives the security profiles of `main` provenance with the identity
-  `provenance.yml@refs/heads/main`, or by `selinuxd-image.yml`, which gives
-  the selinuxd images the same, see
-  [verification.md](verification.md#selinuxd-images). The `spoc` builds of
-  `main` get none, since they may substitute from the Cachix cache, see
+  `provenance.yml@refs/heads/main`. The `spoc` builds of `main` get none,
+  since they may substitute from the Cachix cache, see
   [verification.md](verification.md).
 
 So the identity of a `v*` tag only stems from a release of that tag in this
@@ -764,9 +762,8 @@ the certificate as well, and so does the image promoter:
 [its policy](#oci-artifacts) only accepts the provenance of `provenance.yml`
 when it was called for a release of a `v*` tag by one of the three workflows
 above, or for a push to `main` by `build.yml`, and requires it at level 3 for
-every artifact. The selinuxd images are not promoted, so the policy doesn't
-list `selinuxd-image.yml`. The checks of `provenance.yml` stay for verifiers
-that only check the identity.
+every artifact. The checks of `provenance.yml` stay for verifiers that only
+check the identity.
 
 ## Staging attestations
 

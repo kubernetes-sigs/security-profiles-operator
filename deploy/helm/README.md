@@ -55,11 +55,10 @@ the documentation of a release.
 | selinux.enableRawSelinuxProfiles | bool | `true` | enable RawSelinuxProfile support or not |
 | selinux.options | object | `{}` | SELinux policy restrictions, see `spec.selinux.options` of the SPOD |
 | selinux.typeTag | string | `"spc_t"` | the SELinux type of the daemon pod |
-| selinuxdImage.{default,el8,el9,fedora}.registry | string | `"quay.io"` | the registry for the selinuxd images |
-| selinuxdImage.{default,el8,el9,fedora}.repository | string | `"security-profiles-operator/selinuxd"`, `"security-profiles-operator/selinuxd-el8"`, ... | the repository for the selinuxd images |
-| selinuxdImage.{default,el8,el9,fedora}.tag | string | `"latest"` | tag for the selinuxd images, only used when the digest is empty |
-| selinuxdImage.{default,el8,el9,fedora}.digest | string | the digest of the current `latest` tag | digest of the selinuxd images, set to `""` to use the tag |
-| selinuxdImage.el10 | object | unset | the selinuxd image for RHEL 10 and CoreOS 10 nodes, with the fields of the other images; selinuxd publishes none, so these nodes get the default image unless it is set |
+| selinuxdImage.{default,el8,el9,el10,fedora}.registry | string | `"quay.io"` | the registry for the selinuxd images |
+| selinuxdImage.{default,el8,el9,el10,fedora}.repository | string | `"security-profiles-operator/selinuxd"`, `"security-profiles-operator/selinuxd-el8"`, ... | the repository for the selinuxd images |
+| selinuxdImage.{default,el8,el9,el10,fedora}.tag | string | `"latest"` | tag for the selinuxd images, only used when the digest is empty |
+| selinuxdImage.{default,el8,el9,el10,fedora}.digest | string | the digest of the current `latest` tag | digest of the selinuxd images, set to `""` to use the tag |
 | serviceAccount | object | unset | has no effect, the operator always runs with the `security-profiles-operator` service account of the chart |
 | spod.spec | object | `{}` | any field of the SecurityProfilesOperatorDaemon spec, merged over the fields which the dedicated values render; objects get merged field by field, every other value, lists included, replaces the rendered one |
 | spoImage.digest | string | `""` | digest of the spoImage, the tag is only used when it is empty |

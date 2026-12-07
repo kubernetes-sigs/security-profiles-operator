@@ -87,13 +87,15 @@ spec:
             # pinned by digest. hack/update-selinuxd.sh bumps them,
             # dependencies.yaml tracks the digests.
             - name: RELATED_IMAGE_SELINUXD
-              value: quay.io/security-profiles-operator/selinuxd@sha256:f47bd24fb928bd0d168b86147e3536cf555c94fc5b85de3247fd16dad33f9460
+              value: quay.io/security-profiles-operator/selinuxd@sha256:5700011491f0775ca7094542975f3e46ecd4716f11bd8fd260e1a5d4b0554429
             - name: RELATED_IMAGE_SELINUXD_EL8
-              value: quay.io/security-profiles-operator/selinuxd-el8@sha256:e6e7febc76f5f032d42d35b98cc651354dd14ac5ae7b2a7d7403222788e41e4d
+              value: quay.io/security-profiles-operator/selinuxd-el8@sha256:5700011491f0775ca7094542975f3e46ecd4716f11bd8fd260e1a5d4b0554429
             - name: RELATED_IMAGE_SELINUXD_EL9
-              value: quay.io/security-profiles-operator/selinuxd-el9@sha256:cddbd306c48ee8d19b8fb07b2acda1ee99cb3f1d9c3988f828d24b4f2de5ad3c
+              value: quay.io/security-profiles-operator/selinuxd-el9@sha256:575de2153b4fed15db52a9adb22b92da55bfdf387347f5e66142fe4ce8b650ec
+            - name: RELATED_IMAGE_SELINUXD_EL10
+              value: quay.io/security-profiles-operator/selinuxd-el10@sha256:507e949b51494a96adcf22d87d328eeddcb777803b5e669007f055a5097bd499
             - name: RELATED_IMAGE_SELINUXD_FEDORA
-              value: quay.io/security-profiles-operator/selinuxd-fedora@sha256:a5c36469e66bc44c32fc36d8d23571ed8903430233d32136b6272013a535627d
+              value: quay.io/security-profiles-operator/selinuxd-fedora@sha256:5a5c3669cf1e7e8458c85dc56bbf6c93b028b5addf24efa52c33155be7cb6d14
             - name: OPERATOR_NAMESPACE
               valueFrom:
                 fieldRef:
