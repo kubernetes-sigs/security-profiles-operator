@@ -26,10 +26,20 @@ set -euo pipefail
 HASHICORP_FINGERPRINT=D55C0D1AC78A8D8126CB631CFC9CA96ACA026560
 ORACLE_VBOX_FINGERPRINT=B9F8D658297AF3EFC18D5CDFA2F683C52980AECF
 
-# add_repository NAME KEY_URL FINGERPRINT REPOSITORY COMPONENT
+# add_repository NAME KEY_URLS FINGERPRINT REPOSITORY COMPONENT, KEY_URLS is a
+# space separated list of URLs of the same key, tried in order.
 add_repository() {
-  local key="$RUNNER_TEMP/$1.asc" keyring="/usr/share/keyrings/$1-archive-keyring.gpg"
-  curl -fsSL --retry 5 --retry-delay 3 -o "$key" "$2"
+  local key="$RUNNER_TEMP/$1.asc" keyring="/usr/share/keyrings/$1-archive-keyring.gpg" url
+  for url in $2; do
+    if curl -fsSL --retry 5 --retry-delay 3 -o "$key" "$url"; then
+      break
+    fi
+    rm -f "$key"
+  done
+  if [[ ! -f "$key" ]]; then
+    echo "Unable to download the $1 key from $2" >&2
+    exit 1
+  fi
   # The fingerprints of the primary keys, there must be exactly the one.
   local fingerprints
   fingerprints=$(gpg --show-keys --with-colons "$key" |
@@ -47,7 +57,10 @@ add_repository hashicorp https://apt.releases.hashicorp.com/gpg \
   "$HASHICORP_FINGERPRINT" https://apt.releases.hashicorp.com main
 # The VirtualBox of Ubuntu lags behind the kernels of the runner images, its
 # 7.0 kernel modules fail to build for Linux 7.0.
-add_repository oracle-virtualbox https://www.virtualbox.org/download/oracle_vbox_2016.asc \
+# www.virtualbox.org answers requests from GitHub Actions runners with 410 now
+# and then, the download server, which also serves the repository, doesn't.
+add_repository oracle-virtualbox \
+  "https://download.virtualbox.org/virtualbox/debian/oracle_vbox_2016.asc https://www.virtualbox.org/download/oracle_vbox_2016.asc" \
   "$ORACLE_VBOX_FINGERPRINT" https://download.virtualbox.org/virtualbox/debian contrib
 sudo apt-get update -o Acquire::Retries=3
 sudo apt-get install -y -o Acquire::Retries=3 vagrant virtualbox-7.2
