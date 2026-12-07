@@ -321,10 +321,9 @@ the node of the operator pod. Changes to the mapping take effect when the
 operator restarts.
 
 The released manifests and the Helm chart set the variables of the images
-which [selinuxd](https://github.com/containers/selinuxd) publishes. The mapping
-also refers to `RELATED_IMAGE_SELINUXD_EL10` for RHEL 10 and CoreOS 10 nodes,
-which selinuxd publishes no image for. Without setting it to an image built for
-those nodes, they get the image of `RELATED_IMAGE_SELINUXD`.
+which [selinuxd](https://github.com/containers/selinuxd) publishes, including
+`RELATED_IMAGE_SELINUXD_EL10` for RHEL 10 and CoreOS 10 nodes, see
+[verification](verification.md#selinuxd-images).
 
 For a mirrored registry in an air-gapped cluster, set the variables of the
 operator deployment to the mirrored images, with the `selinuxdImage.*` values

@@ -76,11 +76,8 @@ jobs:
             esac
             ;;
           refs/heads/main)
-            [[ "$event" == push ]] || fail "main is signed for pushes only"
-            case "$caller" in
-            "$workflows/build.yml@$ref" | "$workflows/selinuxd-image.yml@$ref") ;;
-            *) fail "main is signed for the build and selinuxd-image workflows only" ;;
-            esac
+            [[ "$event" == push && "$caller" == "$workflows/build.yml@$ref" ]] ||
+              fail "main is signed for pushes of the build workflow only"
             ;;
           *) fail "only release tags and main are signed" ;;
           esac

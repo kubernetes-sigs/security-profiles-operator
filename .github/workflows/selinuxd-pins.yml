@@ -1,0 +1,37 @@
+name: selinuxd-pins
+# Checks that the selinuxd digests which a pull request pins agree and exist
+# with the signature of selinuxd, see hack/update-selinuxd.sh --verify. The e2e
+# tests replace the pins with an image of their own, so nothing else pulls
+# them before a cluster does.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/selinuxd-pins.yml
+      - dependencies.yaml
+      - deploy/helm/values.yaml
+      - deploy/kustomize-deployment/manager_deployment.yaml
+      - hack/lib/common.sh
+      - hack/update-selinuxd.sh
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read  # required for the checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ./go.mod
+          # See the selinuxd job of the dependencies workflow.
+          cache: false
+      - name: Verify the pinned selinuxd digests
+        run: hack/update-selinuxd.sh --verify

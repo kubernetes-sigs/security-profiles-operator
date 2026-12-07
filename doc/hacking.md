@@ -129,37 +129,20 @@ container build directly.
 - [`hack/update-selinuxd.sh`](../hack/update-selinuxd.sh) pins the selinuxd
   images to the current digest of their `latest` tag in the kustomize
   deployment, the Helm values and `dependencies.yaml`, and the selinuxd
-  commit which the selinuxd images and the Fedora e2e job get built from to
-  the head of the selinuxd main branch. Run `make deployments bundle`
-  afterwards to regenerate the manifests. `hack/update-selinuxd.sh --check`
-  only reports moved tags and a newer commit, which the weekly selinuxd job
-  of the dependencies workflow does. A tag that selinuxd stops publishing
+  commit which the Fedora e2e job builds to the head of the selinuxd main
+  branch. It only pins a new digest with the signature of the workflow of
+  selinuxd which publishes the images, see
+  [verification.md](verification.md#selinuxd-images). Run
+  `make deployments bundle` afterwards to regenerate the manifests.
+  `hack/update-selinuxd.sh --check` only reports moved tags and a newer
+  commit, which the monthly selinuxd job of the dependencies workflow does,
+  selinuxd rebuilds the images weekly. A tag that selinuxd stops publishing
   never moves, so the check prints when the pinned images were built, and the
   weekly scan of the pinned images reports their vulnerabilities, see
   [vulnerability checks and assessments](#vulnerability-checks-and-assessments).
-- The [`selinuxd-image`](../.github/workflows/selinuxd-image.yml) workflow
-  builds the selinuxd images for EL8, EL9 and Fedora, for `amd64`, `arm64` and
-  `ppc64le`, from the build context of
-  [`hack/selinuxd-context.sh`](../hack/selinuxd-context.sh): the pinned
-  selinuxd commit, with the Fedora release of the e2e VM and the Go release of
-  this project at the time of the build for the Fedora image. It runs for pull
-  requests and pushes to
-  `main` which change its inputs, the `paths` of the workflow. Pull requests
-  only build the images. Pushes to `main` push them to
-  `ghcr.io/kubernetes-sigs/security-profiles-operator/selinuxd-{el8,el9,fedora}`
-  with the commit tag, the EL8 image to `selinuxd` too, sign them, attest them
-  with SLSA Build L3 provenance of
-  [`provenance.yml`](../.github/workflows/provenance.yml) and move their
-  `latest` tags to them once their signatures verify, see
-  [verification.md](verification.md#selinuxd-images). The runs of `main` run
-  one after the other, and a failed one leaves `latest` on the last signed
-  images. `provenance.yml` signs `main` for pushes only, so there are no
-  scheduled or manual runs. To rebuild the images with the current packages
-  of their base images or a new Go release, change an input, for example by
-  bumping the selinuxd commit with `hack/update-selinuxd.sh`. The first push
-  creates the packages private, an admin of the repository has to make
-  `selinuxd`, `selinuxd-el8`, `selinuxd-el9` and `selinuxd-fedora` public in
-  their package settings, so that they can be pulled without login.
+  `hack/update-selinuxd.sh --verify` only checks that the pinned digests agree
+  and exist with the signature of selinuxd, which the `selinuxd-pins`
+  workflow does for pull requests that change them.
 - `make update-docs` regenerates the command line reference of `spoc` and the
   operator binary below [`reference/`](reference/) after changing their flags,
   `make verify-docs` checks that it is up to date.

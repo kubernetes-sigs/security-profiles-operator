@@ -23,28 +23,28 @@ selinuxdImage:
     registry: quay.io
     repository: security-profiles-operator/selinuxd
     tag: latest
-    digest: sha256:f47bd24fb928bd0d168b86147e3536cf555c94fc5b85de3247fd16dad33f9460  # quay.io/security-profiles-operator/selinuxd:latest
+    digest: sha256:5700011491f0775ca7094542975f3e46ecd4716f11bd8fd260e1a5d4b0554429  # quay.io/security-profiles-operator/selinuxd:latest
   el8:
     registry: quay.io
     repository: security-profiles-operator/selinuxd-el8
     tag: latest
-    digest: sha256:e6e7febc76f5f032d42d35b98cc651354dd14ac5ae7b2a7d7403222788e41e4d  # quay.io/security-profiles-operator/selinuxd-el8:latest
+    digest: sha256:5700011491f0775ca7094542975f3e46ecd4716f11bd8fd260e1a5d4b0554429  # quay.io/security-profiles-operator/selinuxd-el8:latest
   el9:
     registry: quay.io
     repository: security-profiles-operator/selinuxd-el9
     tag: latest
-    digest: sha256:cddbd306c48ee8d19b8fb07b2acda1ee99cb3f1d9c3988f828d24b4f2de5ad3c  # quay.io/security-profiles-operator/selinuxd-el9:latest
+    digest: sha256:575de2153b4fed15db52a9adb22b92da55bfdf387347f5e66142fe4ce8b650ec  # quay.io/security-profiles-operator/selinuxd-el9:latest
   fedora:
     registry: quay.io
     repository: security-profiles-operator/selinuxd-fedora
     tag: latest
-    digest: sha256:a5c36469e66bc44c32fc36d8d23571ed8903430233d32136b6272013a535627d  # quay.io/security-profiles-operator/selinuxd-fedora:latest
-  # selinuxd publishes no image for RHEL 10 and CoreOS 10 nodes, which get the
-  # default image unless el10 is set to an image built for them.
-  # el10:
-  #   registry: registry.example.com
-  #   repository: selinuxd-el10
-  #   digest: sha256:...
+    digest: sha256:5a5c3669cf1e7e8458c85dc56bbf6c93b028b5addf24efa52c33155be7cb6d14  # quay.io/security-profiles-operator/selinuxd-fedora:latest
+  # The image of RHEL 10 and CoreOS 10 nodes.
+  el10:
+    registry: quay.io
+    repository: security-profiles-operator/selinuxd-el10
+    tag: latest
+    digest: sha256:507e949b51494a96adcf22d87d328eeddcb777803b5e669007f055a5097bd499  # quay.io/security-profiles-operator/selinuxd-el10:latest
 
 # The kubelet root directory of the nodes, where the seccomp profiles get
 # installed.

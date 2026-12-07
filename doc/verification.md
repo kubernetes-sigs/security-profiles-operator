@@ -672,45 +672,32 @@ for pulling from other registries.
 
 ## selinuxd images
 
-The selinuxd images are built from the commit of
-[selinuxd](https://github.com/containers/selinuxd) that
-[`hack/selinuxd-context.sh`](../hack/selinuxd-context.sh) pins, by the
-[`selinuxd-image`](../.github/workflows/selinuxd-image.yml) workflow for pushes
-to `main`, and published as
-`ghcr.io/kubernetes-sigs/security-profiles-operator/selinuxd-{el8,el9,fedora}`,
-the EL8 image as `selinuxd` too. Their manifest lists and platform manifests
-are signed by that workflow:
+The selinuxd images, `quay.io/security-profiles-operator/selinuxd-{el8,el9,el10,fedora}`
+and `selinuxd`, which is the EL8 one, are built and published by the
+[`build_image.yaml`](https://github.com/containers/selinuxd/blob/main/.github/workflows/build_image.yaml)
+workflow of [selinuxd](https://github.com/containers/selinuxd) for pushes to its
+`main` branch, and weekly and on manual runs on `main`, which rebuild them with
+the current packages. Their manifest lists and platform manifests are signed by that
+workflow, which [`hack/update-selinuxd.sh`](../hack/update-selinuxd.sh) verifies
+before it pins a new digest:
 
 ```shell
-IMAGE=ghcr.io/kubernetes-sigs/security-profiles-operator/selinuxd-el9
+IMAGE=quay.io/security-profiles-operator/selinuxd-el9
 DIGEST=$(crane digest $IMAGE:latest)
 cosign verify \
-  --certificate-identity https://github.com/kubernetes-sigs/security-profiles-operator/.github/workflows/selinuxd-image.yml@refs/heads/main \
+  --certificate-identity https://github.com/containers/selinuxd/.github/workflows/build_image.yaml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   $IMAGE@$DIGEST
 ```
 
-Their manifest lists have SLSA Build L3 provenance of
-[`provenance.yml`](../.github/workflows/provenance.yml), which signs `main`
-for pushes of the `build` and `selinuxd-image` workflows only, see
-[the provenance signer](release.md#the-provenance-signer). It is in the
-attestation store of GitHub, not in the registry:
+Their manifest lists also have the build provenance of that workflow:
 
 ```shell
 gh attestation verify oci://$IMAGE@$DIGEST \
-  --repo kubernetes-sigs/security-profiles-operator \
-  --signer-workflow kubernetes-sigs/security-profiles-operator/.github/workflows/provenance.yml \
+  --repo containers/selinuxd \
+  --signer-workflow containers/selinuxd/.github/workflows/build_image.yaml \
   --source-ref refs/heads/main
 ```
-
-`gh` can't check which workflow called `provenance.yml`, add `--format json`
-and check that
-`.[].verificationResult.statement.predicate.buildDefinition.externalParameters.workflow.path`
-is `.github/workflows/selinuxd-image.yml` for that.
-
-The `org.opencontainers.image.revision` label and annotation name the commit
-of this repository which built an image, `org.opencontainers.image.version`
-the selinuxd commit it contains.
 
 ## Staging images
 

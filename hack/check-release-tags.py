@@ -43,8 +43,6 @@ DEPENDENCIES = [
     ("protoc", "protocolbuffers/protobuf", r"v(\d+\.\d+(?:\.\d+)?)"),
     # The repository releases the lychee-lib crate too.
     ("lychee", "lycheeverse/lychee", r"lychee-v(\d+\.\d+\.\d+)"),
-    # The deploy releases publish the qemu-v<version> image tags.
-    ("binfmt", "tonistiigi/binfmt", r"deploy/v(\d+\.\d+\.\d+)-\d+"),
 ]
 
 # The name in dependencies.yaml and the Go module whose latest version on the
