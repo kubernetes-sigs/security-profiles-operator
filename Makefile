@@ -38,7 +38,7 @@ OPM_SHA256_linux_amd64 = cf1bd699be72e0a4511208afdf45444fc47d21eb2ffed0c204520ff
 OPM_SHA256_linux_arm64 = 348a9682975eb220bea3b98b83aa82dc6d2630e6868331ed9bf14f97e462d8be
 OPM_SHA256_darwin_amd64 = a448e5972689036cb1168b83e18195b193bb513399c234d402c425b073a52ea6
 OPM_SHA256_darwin_arm64 = 0ce2671c543e637ae24cb98dfeeec1a9554e3955a72c59eb872750eaf915627f
-ZEITGEIST_VERSION = v0.9.0
+ZEITGEIST_VERSION = v0.11.0
 MDTOC_VERSION = v1.4.0
 GOVULNCHECK_VERSION = v1.10.0
 GOTESTSUM_VERSION = v1.13.0
@@ -46,13 +46,13 @@ GOTESTSUM_VERSION = v1.13.0
 # integration tests. It is released together with controller-runtime, so it
 # follows the version of go.mod.
 SETUP_ENVTEST_VERSION = $(shell $(GO) list -m -f '{{.Version}}' sigs.k8s.io/controller-runtime)
-SHELLCHECK_VERSION = v0.11.0
+SHELLCHECK_VERSION = v0.12.0
 # Checksums of the shellcheck release archives per GOOS_GOARCH, bump them
 # together with the version above.
-SHELLCHECK_SHA256_linux_amd64 = 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
-SHELLCHECK_SHA256_linux_arm64 = 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
-SHELLCHECK_SHA256_darwin_amd64 = 3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6
-SHELLCHECK_SHA256_darwin_arm64 = 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+SHELLCHECK_SHA256_linux_amd64 = 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+SHELLCHECK_SHA256_linux_arm64 = ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
+SHELLCHECK_SHA256_darwin_amd64 = 31b90f7479ff233e612e5a30b8120bd16194bc7453e9dfdbec40328ad791850a
+SHELLCHECK_SHA256_darwin_arm64 = 4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a
 PROTOC_VERSION = v36.2
 # Checksums of the protoc release archives per GOOS_GOARCH, bump them together
 # with the version above. The version ends up in the headers of the generated
@@ -666,12 +666,13 @@ verify-vulnerabilities: ## Verify that no known vulnerability is reachable
 	GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION) BUILDTAGS='$(BUILDTAGS)' hack/govulncheck
 
 .PHONY: verify-dependencies
-verify-dependencies: $(BUILD_DIR)/zeitgeist ## Verify external dependencies
-	$(BUILD_DIR)/zeitgeist validate --local-only --base-path . --config dependencies.yaml
+verify-dependencies: $(BUILD_DIR)/zeitgeist-$(ZEITGEIST_VERSION)/zeitgeist ## Verify external dependencies
+	$< validate --local-only --base-path . --config dependencies.yaml
 
-# Built from source, the module checksum database verifies it.
-$(BUILD_DIR)/zeitgeist: | $(BUILD_DIR)
-	GOBIN=$(abspath $(BUILD_DIR)) GOFLAGS= CGO_ENABLED=0 $(GO) install sigs.k8s.io/zeitgeist@$(ZEITGEIST_VERSION)
+# Built from source, the module checksum database verifies it. The directory
+# names the version, so that a bump doesn't reuse an older build.
+$(BUILD_DIR)/zeitgeist-$(ZEITGEIST_VERSION)/zeitgeist: | $(BUILD_DIR)
+	GOBIN=$(abspath $(@D)) GOFLAGS= CGO_ENABLED=0 $(GO) install sigs.k8s.io/zeitgeist@$(ZEITGEIST_VERSION)
 
 # Compares the versions of dependencies.yaml with the releases of their
 # upstreams. GitHub upstreams need a GITHUB_TOKEN for the API rate limit.
@@ -681,15 +682,15 @@ $(BUILD_DIR)/zeitgeist: | $(BUILD_DIR)
 # cannot find or parse. Both only print the available updates and failed
 # checks, so the target fails on them.
 .PHONY: verify-dependencies-upstream
-verify-dependencies-upstream: $(BUILD_DIR)/zeitgeist-remote/zeitgeist ## Check external dependencies for upstream updates
-	python3 hack/check-upstream-dependencies.py $(BUILD_DIR)/zeitgeist-remote/zeitgeist dependencies.yaml >$(BUILD_DIR)/dependency-updates
+verify-dependencies-upstream: $(BUILD_DIR)/zeitgeist-remote-$(ZEITGEIST_VERSION)/zeitgeist ## Check external dependencies for upstream updates
+	python3 hack/check-upstream-dependencies.py $< dependencies.yaml >$(BUILD_DIR)/dependency-updates
 	python3 hack/check-release-tags.py dependencies.yaml >>$(BUILD_DIR)/dependency-updates
 	@if grep -E '^(Update available|Check failed)' $(BUILD_DIR)/dependency-updates; then exit 1; fi
 
 # The upstream checks are only part of the remote build of zeitgeist, which
 # is a command named zeitgeist too.
-$(BUILD_DIR)/zeitgeist-remote/zeitgeist: | $(BUILD_DIR)
-	GOBIN=$(abspath $(BUILD_DIR))/zeitgeist-remote GOFLAGS= CGO_ENABLED=0 $(GO) install sigs.k8s.io/zeitgeist/remote/zeitgeist@$(ZEITGEIST_VERSION)
+$(BUILD_DIR)/zeitgeist-remote-$(ZEITGEIST_VERSION)/zeitgeist: | $(BUILD_DIR)
+	GOBIN=$(abspath $(@D)) GOFLAGS= CGO_ENABLED=0 $(GO) install sigs.k8s.io/zeitgeist/remote/zeitgeist@$(ZEITGEIST_VERSION)
 
 .PHONY: verify-toc
 verify-toc: update-toc ## Verify the table of contents for the documentation

@@ -195,7 +195,7 @@ dependencies:
   # tags of the repository include date tags like 20260805, which the
   # constraint leaves out.
   - name: alpine
-    version: 3.24.4
+    version: 3.25.0
     upstream:
       flavour: container
       registry: docker.io/library/alpine
@@ -206,7 +206,7 @@ dependencies:
 
   # Must be bumped together with alpine above, the digest of its image index.
   - name: alpine-digest
-    version: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    version: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
     refPaths:
     - path: hack/ci/lib.sh
       match: ^ALPINE_IMAGE=
@@ -238,6 +238,9 @@ dependencies:
     upstream:
       flavour: container
       registry: registry.k8s.io/e2e-test-images/busybox
+      # The tags carry a build suffix like 1.38.0-1, which semver and
+      # therefore zeitgeist take for a prerelease and skip without this.
+      prereleases: true
     refPaths:
     - path: test/suite_test.go
       match: "^const busyboxImage ="
@@ -704,7 +707,7 @@ dependencies:
       match: "\\[aarch64\\]="
 
   - name: helm
-    version: v3.22.1
+    version: v3.22.2
     upstream:
       flavour: github
       url: helm/helm
@@ -721,7 +724,7 @@ dependencies:
 
   # The chart is installed with both major versions, see the helm-install job.
   - name: helm-v4
-    version: v4.3.2
+    version: v4.3.3
     upstream:
       flavour: github
       url: helm/helm
@@ -734,7 +737,7 @@ dependencies:
 
   # Must be bumped together with helm above.
   - name: helm-sha256-linux-amd64
-    version: 896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+    version: ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd
     refPaths:
     - path: hack/push-chart.sh
       match: "^HELM_SHA256="
@@ -914,7 +917,7 @@ dependencies:
       match: "box_download_checksum ="
 
   - name: zeitgeist
-    version: 0.9.0
+    version: 0.11.0
     upstream:
       flavour: github
       url: kubernetes-sigs/zeitgeist
@@ -961,7 +964,7 @@ dependencies:
   # have no v prefix and include per-architecture tags like 0.71.2-amd64, pin
   # the release version with the v prefix.
   - name: trivy
-    version: v0.76.2
+    version: v0.77.0
     upstream:
       flavour: container
       registry: ghcr.io/aquasecurity/trivy
@@ -994,7 +997,7 @@ dependencies:
         match: "YQ_SHA256_arm64="
 
   - name: shellcheck
-    version: v0.11.0
+    version: v0.12.0
     upstream:
       flavour: github
       url: koalaman/shellcheck
@@ -1005,25 +1008,25 @@ dependencies:
   # Must be bumped together with shellcheck above, the checksums of the
   # release archives.
   - name: shellcheck-sha256-linux-amd64
-    version: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+    version: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
     refPaths:
       - path: Makefile
         match: "^SHELLCHECK_SHA256_linux_amd64"
 
   - name: shellcheck-sha256-linux-arm64
-    version: 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+    version: ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
     refPaths:
       - path: Makefile
         match: "^SHELLCHECK_SHA256_linux_arm64"
 
   - name: shellcheck-sha256-darwin-amd64
-    version: 3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6
+    version: 31b90f7479ff233e612e5a30b8120bd16194bc7453e9dfdbec40328ad791850a
     refPaths:
       - path: Makefile
         match: "^SHELLCHECK_SHA256_darwin_amd64"
 
   - name: shellcheck-sha256-darwin-arm64
-    version: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+    version: 4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a
     refPaths:
       - path: Makefile
         match: "^SHELLCHECK_SHA256_darwin_arm64"
@@ -1161,7 +1164,7 @@ dependencies:
   # The pre-commit hook and the test workflow run the same release, so
   # .github/dependabot.yml leaves the action alone.
   - name: typos
-    version: v1.52.2
+    version: v1.53.0
     upstream:
       flavour: github
       url: crate-ci/typos

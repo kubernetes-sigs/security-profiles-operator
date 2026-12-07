@@ -70,7 +70,7 @@ EOT
 
 # pod_has_status succeeds if the pod shows the status.
 pod_has_status() {
-  k get pods "$1" | grep -q "$2"
+  grep -q "$2" < <(k get pods "$1")
 }
 
 wait_for_pod_status() {
