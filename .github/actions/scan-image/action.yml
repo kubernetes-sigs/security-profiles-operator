@@ -10,20 +10,30 @@ inputs:
   input:
     description: The image archive to scan instead of a reference
     default: ''
+  assessments:
+    description: >-
+      Whether the suppressions of .openvex.json and .trivyignore apply. They
+      assess the operator, and the statements of .openvex.json name the Go
+      modules as products, which would match any image. Disable them for
+      images which are not built from this repository.
+    default: 'true'
 runs:
   using: composite
   steps:
     - name: Scan for fixable vulnerabilities
       uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
       env:
-        TRIVY_VEX: .openvex.json
+        TRIVY_VEX: ${{ inputs.assessments == 'true' && '.openvex.json' || '' }}
+        # trivy reads the .trivyignore of the working directory by default,
+        # also without the trivyignores input.
+        TRIVY_IGNOREFILE: ${{ inputs.assessments == 'true' && '.trivyignore' || '/dev/null' }}
         TRIVY_SHOW_SUPPRESSED: "true"
       with:
         image-ref: ${{ inputs.image-ref }}
         input: ${{ inputs.input }}
         scanners: vuln
         ignore-unfixed: true
-        trivyignores: .trivyignore
+        trivyignores: ${{ inputs.assessments == 'true' && '.trivyignore' || '' }}
         exit-code: "1"
         format: table
         version: v0.76.2

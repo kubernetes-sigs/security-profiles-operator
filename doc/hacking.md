@@ -133,7 +133,10 @@ container build directly.
   branch. Run `make deployments bundle` afterwards to regenerate the
   manifests. `hack/update-selinuxd.sh --check` only reports moved tags and a
   newer commit, which the weekly selinuxd job of the dependencies workflow
-  does.
+  does. A tag that selinuxd stops publishing never moves, so the check prints
+  when the pinned images were built, and the weekly scan of the pinned images
+  reports their vulnerabilities, see
+  [vulnerability checks and assessments](#vulnerability-checks-and-assessments).
 - `make update-docs` regenerates the command line reference of `spoc` and the
   operator binary below [`reference/`](reference/) after changing their flags,
   `make verify-docs` checks that it is up to date.
@@ -321,6 +324,14 @@ an issue when they fail:
 - The [dependencies workflow](../.github/workflows/dependencies.yml) runs
   govulncheck on main and scans the current staging image daily, and scans
   the last released image weekly, since only a new release can fix that one.
+  Weekly, it also scans the selinuxd images which main pins, without the
+  assessments of `.openvex.json` and `.trivyignore`, which only cover the
+  operator. trivy doesn't support Fedora, so it only scans the binaries of
+  `selinuxd-fedora`. Only rebuilt images fix a failure: they get published by
+  [selinuxd](https://github.com/containers/selinuxd) to
+  `quay.io/security-profiles-operator`, and `hack/update-selinuxd.sh` pins
+  them. Its failure therefore gets an issue of its own, apart from the other
+  scheduled checks.
 
 Vulnerabilities without a fix are reported but don't fail either check. Both
 checks can also fail when a fix gets published for a dependency the operator
