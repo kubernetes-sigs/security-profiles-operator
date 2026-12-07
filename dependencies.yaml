@@ -463,16 +463,32 @@ dependencies:
       - path: hack/ci/Vagrantfile-fedora
         match: "^ *libvirt_box_sha256 ="
 
-  # The selinuxd commit which hack/ci/build-selinuxd-fedora.sh builds for the
-  # Fedora release of the e2e VM. Commits have no versions to compare,
-  # hack/update-selinuxd.sh pins it to the head of the selinuxd main branch
-  # and its --check in the weekly selinuxd job of the dependencies workflow
-  # reports a newer one.
-  - name: selinuxd-fedora-commit
+  # The selinuxd commit which hack/selinuxd-context.sh prepares the selinuxd
+  # images and the one of the Fedora e2e VM from. Commits have no versions to
+  # compare, hack/update-selinuxd.sh pins it to the head of the selinuxd main
+  # branch and its --check in the weekly selinuxd job of the dependencies
+  # workflow reports a newer one.
+  - name: selinuxd-commit
     version: 6bd301111e8f151e1bf5931cb46a6e50c34b42c8
     refPaths:
-      - path: hack/ci/build-selinuxd-fedora.sh
+      - path: hack/selinuxd-context.sh
         match: ^SELINUXD_COMMIT=
+
+  # The qemu emulators of the multi-arch builds of the selinuxd images, see
+  # the selinuxd-image workflow. Its qemu-v<version> tags
+  # aren't semantic versions, hack/check-release-tags.py checks for updates.
+  - name: binfmt
+    version: 10.2.3
+    refPaths:
+      - path: .github/workflows/selinuxd-image.yml
+        match: "image: docker.io/tonistiigi/binfmt:"
+
+  # Must be bumped together with binfmt above, the digest of its image index.
+  - name: binfmt-digest
+    version: sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+    refPaths:
+      - path: .github/workflows/selinuxd-image.yml
+        match: "image: docker.io/tonistiigi/binfmt:"
 
   - name: build-image
     version: sha256:a6893b5de090464449454f6e317719e7bfa0098a2c235ebaedf2d4b6a2c9b544
@@ -754,6 +770,8 @@ dependencies:
     - path: .github/workflows/build.yml
       match: "cosign-release: v"
     - path: .github/workflows/helm-chart-package.yaml
+      match: "cosign-release: v"
+    - path: .github/workflows/selinuxd-image.yml
       match: "cosign-release: v"
 
   # Must be bumped together with cosign for staging signing above.

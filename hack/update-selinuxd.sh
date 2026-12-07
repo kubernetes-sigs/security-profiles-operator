@@ -18,13 +18,13 @@
 # what runs without a reviewed change here. Updates the kustomize deployment,
 # the Helm values and dependencies.yaml, run `make deployments bundle`
 # afterwards to regenerate the manifests. It also pins the selinuxd commit
-# which hack/ci/build-selinuxd-fedora.sh builds for the Fedora e2e VM to the
-# head of the selinuxd main branch. With --check it only reports moved tags
-# and a newer commit and fails when there are any, which the weekly selinuxd
-# job of the dependencies workflow does. A tag that selinuxd stops publishing
-# never moves and passes the check, which therefore prints when the pinned
-# images were built. The weekly selinuxd-scan job of the same workflow scans
-# the pinned images for vulnerabilities with a fix.
+# which hack/selinuxd-context.sh prepares the selinuxd images and the one of
+# the Fedora e2e VM from to the head of the selinuxd main branch. With --check
+# it only reports moved tags and a newer commit and fails when there are any,
+# which the weekly selinuxd job of the dependencies workflow does. A tag that
+# selinuxd stops publishing never moves and passes the check, which therefore
+# prints when the pinned images were built. The weekly selinuxd-scan job of
+# the same workflow scans the pinned images for vulnerabilities with a fix.
 
 set -euo pipefail
 
@@ -37,7 +37,7 @@ DEPLOYMENT=deploy/kustomize-deployment/manager_deployment.yaml
 VALUES=deploy/helm/values.yaml
 DEPENDENCIES=dependencies.yaml
 SELINUXD_GIT=https://github.com/containers/selinuxd
-SELINUXD_BUILD=hack/ci/build-selinuxd-fedora.sh
+SELINUXD_BUILD=hack/selinuxd-context.sh
 
 CHECK=false
 if [[ "${1:-}" == "--check" ]]; then
