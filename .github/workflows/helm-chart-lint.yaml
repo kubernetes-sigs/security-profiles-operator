@@ -23,8 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - helm: v3.22.1
-          - helm: v4.3.2
+          - helm: v3.22.2
+          - helm: v4.3.3
     name: lint-test / helm ${{ matrix.helm }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15

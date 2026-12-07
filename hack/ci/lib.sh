@@ -37,8 +37,8 @@ CERT_MANAGER_SHA256=c04a51295adda2b1a775146751f973e787190778c7f35180861d9678876e
 # and musl, so it is pinned by digest. Bump the version and the digest
 # together, see alpine in dependencies.yaml, and commit the recordings of the
 # new image.
-ALPINE_VERSION=3.24.4
-ALPINE_IMAGE=docker.io/library/alpine:$ALPINE_VERSION@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+ALPINE_VERSION=3.25.0
+ALPINE_IMAGE=docker.io/library/alpine:$ALPINE_VERSION@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Runs kubectl in the namespace of the operator.
 k() {

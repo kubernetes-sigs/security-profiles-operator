@@ -27,8 +27,8 @@ scripts=()
 while IFS= read -r -d '' file; do
   [[ -f "$file" ]] || continue
   if [[ "$file" == *.sh ]] ||
-    head -n 1 "$file" | grep -qE '^#!.*[/ ](bash|sh)([[:space:]]|$)' ||
-    head -n 20 "$file" | grep -q '^# shellcheck shell='; then
+    grep -qE '^#!.*[/ ](bash|sh)([[:space:]]|$)' < <(head -n 1 "$file") ||
+    grep -q '^# shellcheck shell=' < <(head -n 20 "$file"); then
     scripts+=("$file")
   fi
 done < <(git ls-files -z --cached --others --exclude-standard -- . ':!:vendor' ':!:*.go' ':!:*.md' ':!:*.yaml' ':!:*.json')

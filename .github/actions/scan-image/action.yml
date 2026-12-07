@@ -36,4 +36,4 @@ runs:
         trivyignores: ${{ inputs.assessments == 'true' && '.trivyignore' || '' }}
         exit-code: "1"
         format: table
-        version: v0.76.2
+        version: v0.77.0

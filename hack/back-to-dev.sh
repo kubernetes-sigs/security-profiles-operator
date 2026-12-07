@@ -81,7 +81,7 @@ sed_i "s/$VERSION_RE/$DEV_VERSION/g" \
 # already names this release.
 sed_i '/^  - name: spo-previous-release$/{n;s/version: .*/version: '"$VERSION"'/;}' dependencies.yaml
 sed_i 's/\(fallbackPreviousRelease = "v\)[^"]*"/\1'"$VERSION"'"/' test/tc_upgrade_test.go
-if ! grep -A1 '^  - name: spo-previous-release$' dependencies.yaml | grep -qx "    version: $VERSION" ||
+if ! grep -qx "    version: $VERSION" < <(grep -A1 '^  - name: spo-previous-release$' dependencies.yaml) ||
     ! grep -q "fallbackPreviousRelease = \"v$VERSION\"" test/tc_upgrade_test.go; then
     echo "Unable to set the previous release of the upgrade test to $VERSION" >&2
     exit 1
