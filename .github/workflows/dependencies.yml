@@ -1,18 +1,20 @@
 name: dependencies
 # Checks the pinned selinuxd images and the pinned versions of
 # dependencies.yaml against their upstreams and scans the last released image
-# for vulnerabilities once a week, and scans main and the staging image every
-# day, which new releases and advisories can affect without any change here. A
-# new advisory with a fix fails the image scan of every pull request which
-# changes code, the daily scan reports it also while no pull request runs. Only
-# a release fixes the released image, so it gets scanned weekly, which keeps the
-# issue of its failure from getting a comment every day. Opens an issue when a
-# scheduled run fails.
+# and the pinned selinuxd images for vulnerabilities once a week, and scans
+# main and the staging image every day, which new releases and advisories can
+# affect without any change here. A new advisory with a fix fails the image
+# scan of every pull request which changes code, the daily scan reports it
+# also while no pull request runs. Only a release fixes the released image, and
+# only a new selinuxd image a selinuxd one, so they get scanned weekly, which
+# keeps the issue of their failure from getting a comment every day. Opens an
+# issue when a scheduled run fails.
 on:
   schedule:
     # govulncheck and the scan of the staging image, see DAILY below.
     - cron: '17 6 * * *'
-    # The upstream checks and the scan of the released image, see WEEKLY below.
+    # The upstream checks and the scans of the released and the selinuxd
+    # images, see WEEKLY below.
     - cron: '47 6 * * 1'
   workflow_dispatch:
 
@@ -22,8 +24,8 @@ jobs:
   # The pinned selinuxd images and the selinuxd commit of the Fedora e2e job,
   # see hack/update-selinuxd.sh.
   selinuxd:
-    # WEEKLY: the schedule of the upstream checks and the scan of the released
-    # image, a manual run runs all jobs.
+    # WEEKLY: the schedule of the upstream checks and the scans of the released
+    # and the selinuxd images, a manual run runs all jobs.
     if: github.event.schedule != '17 6 * * *'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -128,10 +130,52 @@ jobs:
         with:
           image-ref: ${{ steps.image.outputs.ref }}
 
+  # The selinuxd images which main pins, without the assessments of
+  # .openvex.json and .trivyignore, which cover the operator. The selinuxd
+  # job only follows their latest tags, which pass while selinuxd publishes no
+  # new images, so this scan is what notices an outdated pin. trivy doesn't
+  # support Fedora, so it only scans the binaries of selinuxd-fedora. Only
+  # rebuilt selinuxd images fix a failure, which the report job therefore
+  # reports apart from the other jobs. WEEKLY, see selinuxd.
+  selinuxd-scan:
+    if: github.event.schedule != '17 6 * * *'
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [selinuxd, selinuxd-el8, selinuxd-el9, selinuxd-fedora]
+    name: selinuxd-scan / ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read  # required for the checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the pin of hack/update-selinuxd.sh
+        id: image
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          ref=$(sed -n "s;^ *value: \(quay.io/security-profiles-operator/$IMAGE@sha256:[a-f0-9]\{64\}\)$;\1;p" \
+            deploy/kustomize-deployment/manager_deployment.yaml)
+          if [[ -z "$ref" ]]; then
+            echo "No pinned digest of $IMAGE in the kustomize deployment" >&2
+            exit 1
+          fi
+          echo "Scanning $ref"
+          echo "ref=$ref" >>"$GITHUB_OUTPUT"
+      - uses: ./.github/actions/scan-image
+        with:
+          image-ref: ${{ steps.image.outputs.ref }}
+          assessments: 'false'
+
   # Opens an issue, or comments on the open one, when a scheduled run fails.
+  # A failure of selinuxd-scan gets an issue of its own, so that it doesn't
+  # hide the failures of the other jobs while it waits for new selinuxd images.
   # It runs no repository code.
   report:
-    needs: [selinuxd, upstream, vulnerabilities, image-scan]
+    needs: [selinuxd, upstream, vulnerabilities, image-scan, selinuxd-scan]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -141,14 +185,25 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SELINUXD_SCAN: ${{ needs.selinuxd-scan.result }}
+      OTHERS: ${{ needs.selinuxd.result }} ${{ needs.upstream.result }} ${{ needs.vulnerabilities.result }} ${{ needs.image-scan.result }}
     steps:
       - name: Report the failure
         run: |
-          title="Scheduled dependency and vulnerability checks failed"
-          body="The scheduled run $RUN_URL failed, see its jobs for the outdated dependencies or the vulnerabilities found."
-          number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
-          if [[ -n "$number" ]]; then
-            gh issue comment "$number" --body "$body"
-          else
-            gh issue create --title "$title" --body "$body"
+          report() {
+            local title=$1 body=$2 number
+            number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+            if [[ -n "$number" ]]; then
+              gh issue comment "$number" --body "$body"
+            else
+              gh issue create --title "$title" --body "$body"
+            fi
+          }
+          if [[ " $OTHERS " == *" failure "* ]]; then
+            report "Scheduled dependency and vulnerability checks failed" \
+              "The scheduled run $RUN_URL failed, see its jobs for the outdated dependencies or the vulnerabilities found."
+          fi
+          if [[ "$SELINUXD_SCAN" == failure ]]; then
+            report "The pinned selinuxd images have vulnerabilities with a fix" \
+              "The selinuxd-scan jobs of the scheduled run $RUN_URL failed. Pin rebuilt selinuxd images with hack/update-selinuxd.sh, see the vulnerability checks of doc/hacking.md."
           fi

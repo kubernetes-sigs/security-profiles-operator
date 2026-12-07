@@ -21,7 +21,10 @@
 # which hack/ci/build-selinuxd-fedora.sh builds for the Fedora e2e VM to the
 # head of the selinuxd main branch. With --check it only reports moved tags
 # and a newer commit and fails when there are any, which the weekly selinuxd
-# job of the dependencies workflow does.
+# job of the dependencies workflow does. A tag that selinuxd stops publishing
+# never moves and passes the check, which therefore prints when the pinned
+# images were built. The weekly selinuxd-scan job of the same workflow scans
+# the pinned images for vulnerabilities with a fix.
 
 set -euo pipefail
 
@@ -53,7 +56,8 @@ for image in "${IMAGES[@]}"; do
 
   latest=$("$(crane_bin)" digest "$REPO/$image:latest")
   if [[ "$latest" == "$current" ]]; then
-    echo "$REPO/$image is up to date at $current"
+    created=$("$(crane_bin)" config "$REPO/$image@$current" | "$(jq_bin)" -r .created)
+    echo "$REPO/$image is up to date at $current, built $created"
     continue
   fi
 
