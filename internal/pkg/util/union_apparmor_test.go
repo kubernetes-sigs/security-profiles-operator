@@ -281,6 +281,122 @@ func TestUnionAppArmorPtrace(t *testing.T) {
 	}
 }
 
+func TestUnionAppArmorSignal(t *testing.T) {
+	t.Parallel()
+
+	rules := func(peer string, access ...apparmorprofileapi.AppArmorSignalAccess) *apparmorprofileapi.AppArmorSignalRules {
+		return &apparmorprofileapi.AppArmorSignalRules{AllowedAccess: access, Peer: peer}
+	}
+
+	const (
+		send    = apparmorprofileapi.AppArmorSignalAccessSend
+		receive = apparmorprofileapi.AppArmorSignalAccessReceive
+	)
+
+	for _, tc := range []struct {
+		name        string
+		left, right *apparmorprofileapi.AppArmorSignalRules
+		want        *apparmorprofileapi.AppArmorSignalRules
+	}{
+		{name: "none"},
+		{name: "only left", left: rules("runc", receive), want: rules("runc", receive)},
+		{name: "only right", right: rules("runc", receive, receive), want: rules("runc", receive)},
+		{
+			name:  "same peer",
+			left:  rules("runc", send),
+			right: rules("runc", receive),
+			want:  rules("runc", receive, send),
+		},
+		{
+			// A rule for every peer allows what both rules allow.
+			name:  "different peers",
+			left:  rules("runc", receive),
+			right: rules("crun", send),
+			want:  rules("", receive, send),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := UnionAppArmor(
+				&apparmorprofileapi.AppArmorAbstract{Signal: tc.left},
+				&apparmorprofileapi.AppArmorAbstract{Signal: tc.right},
+			)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.Signal)
+		})
+	}
+}
+
+func TestUnionAppArmorSystem(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		left, right *apparmorprofileapi.AppArmorSystemRules
+		want        *apparmorprofileapi.AppArmorSystemRules
+	}{
+		{name: "none"},
+		{
+			name: "only left",
+			left: &apparmorprofileapi.AppArmorSystemRules{AllowUserns: new(true)},
+			want: &apparmorprofileapi.AppArmorSystemRules{AllowUserns: new(true)},
+		},
+		{
+			name:  "either allows",
+			left:  &apparmorprofileapi.AppArmorSystemRules{AllowUserns: new(true), AllowMount: new(false)},
+			right: &apparmorprofileapi.AppArmorSystemRules{AllowMount: new(true), AllowPivotRoot: new(false)},
+			want: &apparmorprofileapi.AppArmorSystemRules{
+				AllowUserns: new(true), AllowMount: new(true), AllowPivotRoot: new(false),
+			},
+		},
+		{
+			name:  "both deny",
+			left:  &apparmorprofileapi.AppArmorSystemRules{AllowPivotRoot: new(false)},
+			right: &apparmorprofileapi.AppArmorSystemRules{AllowPivotRoot: new(false)},
+			want:  &apparmorprofileapi.AppArmorSystemRules{AllowPivotRoot: new(false)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := UnionAppArmor(
+				&apparmorprofileapi.AppArmorAbstract{System: tc.left},
+				&apparmorprofileapi.AppArmorAbstract{System: tc.right},
+			)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.System)
+		})
+	}
+}
+
+func TestUnionAppArmorNetworkAll(t *testing.T) {
+	t.Parallel()
+
+	got, err := UnionAppArmor(
+		&apparmorprofileapi.AppArmorAbstract{},
+		&apparmorprofileapi.AppArmorAbstract{
+			Network: &apparmorprofileapi.AppArmorNetworkRules{
+				AllowAll: new(true),
+				Protocols: &apparmorprofileapi.AppArmorAllowedProtocols{
+					AllowTCP: new(true),
+				},
+			},
+		},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, got.Network)
+	require.True(t, *got.Network.AllowAll)
+	require.True(t, *got.Network.Protocols.AllowTCP)
+
+	got, err = UnionAppArmor(
+		&apparmorprofileapi.AppArmorAbstract{},
+		&apparmorprofileapi.AppArmorAbstract{},
+	)
+	require.NoError(t, err)
+	require.Nil(t, got.Network)
+}
+
 // The API only accepts lower case capabilities, which the merger returns.
 func TestUnionAppArmorCapabilitiesLowerCase(t *testing.T) {
 	t.Parallel()

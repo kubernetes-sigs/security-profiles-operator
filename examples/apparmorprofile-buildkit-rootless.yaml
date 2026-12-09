@@ -1,0 +1,63 @@
+---
+apiVersion: security-profiles-operator.x-k8s.io/v1
+kind: AppArmorProfile
+metadata:
+  name: buildkit-rootless
+  annotations:
+    description: >-
+      Allows rootless BuildKit to create user namespaces and to mount. It is
+      broad on purpose: files, executables, user namespaces and mounts are not
+      restricted, the profile restricts the capabilities, ptrace and signals.
+spec:
+  # Start with Complain to see the denials in the kernel log, then switch to
+  # Enforce.
+  mode: Enforce
+  abstract:
+    executable:
+      allowedExecutables:
+        - /**
+    filesystem:
+      readWritePaths:
+        - /
+        - /**
+    network:
+      # Includes the Unix domain sockets of buildkitd and RootlessKit.
+      allowAll: true
+    capability:
+      allowedCapabilities:
+        - chown
+        - dac_override
+        - dac_read_search
+        - fowner
+        - fsetid
+        - kill
+        - mknod
+        - net_bind_service
+        - setfcap
+        - setgid
+        - setuid
+        - sys_admin
+        - sys_chroot
+        - sys_ptrace
+        - audit_write
+    ptrace:
+      allowedAccess:
+        - read
+        - readby
+        - trace
+        - tracedby
+    signal:
+      # The container runtime stops the container with signals. On Ubuntu, runc
+      # has a profile of its own, so the profile has to allow receiving them
+      # from it, or the container cannot be stopped gracefully. Use
+      # "peer: crun" if crun is the runtime of the node.
+      allowedAccess:
+        - receive
+      peer: runc
+    system:
+      # Required on hosts which restrict unprivileged user namespaces, like
+      # Ubuntu 24.04 and newer. Renders the AppArmor 4.0 ABI, which needs
+      # AppArmor 4.0 on the node.
+      allowUserns: true
+      allowMount: true
+      allowPivotRoot: true

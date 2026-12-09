@@ -217,6 +217,42 @@ func TestGenerateProfile(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:        "System rules - rootless BuildKit",
+			profileName: "buildkit-rootless",
+			mode:        apparmorprofileapi.AppArmorModeEnforce,
+			abstract: &apparmorprofileapi.AppArmorAbstract{
+				Executable: &apparmorprofileapi.AppArmorExecutablesRules{
+					AllowedExecutables: []string{"/**", "/usr/bin/newuidmap", "/usr/bin/newgidmap"},
+				},
+				Filesystem: &apparmorprofileapi.AppArmorFsRules{
+					ReadOnlyPaths:  []string{"/etc/subuid", "/etc/subgid"},
+					ReadWritePaths: []string{"/", "/**"},
+				},
+				Network: &apparmorprofileapi.AppArmorNetworkRules{AllowAll: new(true)},
+				Capability: &apparmorprofileapi.AppArmorCapabilityRules{
+					AllowedCapabilities: []string{"setuid", "setgid", "sys_admin", "setpcap"},
+				},
+				Ptrace: &apparmorprofileapi.AppArmorPtraceRules{
+					AllowedAccess: []apparmorprofileapi.AppArmorPtraceAccess{
+						apparmorprofileapi.AppArmorPtraceAccessRead,
+						apparmorprofileapi.AppArmorPtraceAccessTrace,
+					},
+				},
+				System: &apparmorprofileapi.AppArmorSystemRules{
+					AllowUserns:    new(true),
+					AllowMount:     new(true),
+					AllowPivotRoot: new(true),
+				},
+				Signal: &apparmorprofileapi.AppArmorSignalRules{
+					AllowedAccess: []apparmorprofileapi.AppArmorSignalAccess{
+						apparmorprofileapi.AppArmorSignalAccessReceive,
+					},
+					Peer: "runc",
+				},
+			},
+			wantErr: false,
+		},
+		{
 			name:        "Ptrace field - complain mode without peer",
 			profileName: "PtraceFieldComplain",
 			mode:        apparmorprofileapi.AppArmorModeComplain,
@@ -764,6 +800,158 @@ func TestUsesDeprecatedPtraceRules(t *testing.T) {
 			require.Equal(t, tc.want, UsesDeprecatedPtraceRules(tc.abstract))
 		})
 	}
+}
+
+func TestGenerateProfileSystemRules(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		system  *apparmorprofileapi.AppArmorSystemRules
+		want    []string
+		notWant []string
+	}{
+		{
+			name:    "unset",
+			notWant: []string{"abi <abi/4.0>", "userns,", "pivot_root,", "mount,"},
+		},
+		{
+			name:    "all false",
+			system:  &apparmorprofileapi.AppArmorSystemRules{AllowUserns: new(false), AllowMount: new(false)},
+			notWant: []string{"abi <abi/4.0>", "userns,", "pivot_root,", "mount,"},
+		},
+		{
+			name:    "userns uses the abi 4.0",
+			system:  &apparmorprofileapi.AppArmorSystemRules{AllowUserns: new(true)},
+			want:    []string{"\nabi <abi/4.0>,\n#include <tunables/global>\nprofile ", "  userns,"},
+			notWant: []string{"mount,", "pivot_root,"},
+		},
+		{
+			name:    "mount",
+			system:  &apparmorprofileapi.AppArmorSystemRules{AllowMount: new(true)},
+			want:    []string{"  mount,", "  remount,", "  umount,"},
+			notWant: []string{"abi <abi/4.0>", "/sbin/fsck"},
+		},
+		{
+			name:    "pivot_root",
+			system:  &apparmorprofileapi.AppArmorSystemRules{AllowPivotRoot: new(true)},
+			want:    []string{"  pivot_root,"},
+			notWant: []string{"userns,", "mount,"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			profile, err := GenerateProfile(
+				"profile", apparmorprofileapi.AppArmorModeEnforce,
+				&apparmorprofileapi.AppArmorAbstract{System: tc.system},
+			)
+			require.NoError(t, err)
+
+			for _, rule := range tc.want {
+				require.Contains(t, profile, rule)
+			}
+
+			for _, rule := range tc.notWant {
+				require.NotContains(t, profile, rule)
+			}
+		})
+	}
+}
+
+func TestGenerateProfileSignalRule(t *testing.T) {
+	t.Parallel()
+
+	signal := func(
+		peer string, access ...apparmorprofileapi.AppArmorSignalAccess,
+	) *apparmorprofileapi.AppArmorSignalRules {
+		return &apparmorprofileapi.AppArmorSignalRules{AllowedAccess: access, Peer: peer}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		signal  *apparmorprofileapi.AppArmorSignalRules
+		want    string
+		wantErr bool
+	}{
+		{name: "unset"},
+		{
+			name:   "receive from a peer",
+			signal: signal("runc", apparmorprofileapi.AppArmorSignalAccessReceive),
+			want:   "\n  signal (receive) peer=runc,\n",
+		},
+		{
+			name: "access is sorted and deduplicated",
+			signal: signal("",
+				apparmorprofileapi.AppArmorSignalAccessSend,
+				apparmorprofileapi.AppArmorSignalAccessReceive,
+				apparmorprofileapi.AppArmorSignalAccessSend),
+			want: "\n  signal (receive, send),\n",
+		},
+		{
+			name:   "profile name variable as the peer",
+			signal: signal("@{profile_name}", apparmorprofileapi.AppArmorSignalAccessSend),
+			want:   "\n  signal (send) peer=@{profile_name},\n",
+		},
+		{
+			name:    "bad - no access",
+			signal:  signal("runc"),
+			wantErr: true,
+		},
+		{
+			name:    "bad - unknown access",
+			signal:  signal("", "everything"),
+			wantErr: true,
+		},
+		{
+			name:    "bad - access injection",
+			signal:  signal("", "receive), /etc/shadow r, signal (send"),
+			wantErr: true,
+		},
+		{
+			name:    "bad - peer injection",
+			signal:  signal("runc,\n  /etc/shadow r", apparmorprofileapi.AppArmorSignalAccessReceive),
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			profile, err := GenerateProfile(
+				"profile", apparmorprofileapi.AppArmorModeEnforce,
+				&apparmorprofileapi.AppArmorAbstract{Signal: tc.signal},
+			)
+			if tc.wantErr {
+				require.Error(t, err)
+
+				return
+			}
+
+			require.NoError(t, err)
+
+			if tc.want == "" {
+				require.NotContains(t, profile, "signal")
+
+				return
+			}
+
+			require.Contains(t, profile, tc.want)
+		})
+	}
+}
+
+func TestGenerateProfileNetworkAll(t *testing.T) {
+	t.Parallel()
+
+	profile, err := GenerateProfile(
+		"profile", apparmorprofileapi.AppArmorModeEnforce,
+		&apparmorprofileapi.AppArmorAbstract{
+			Network: &apparmorprofileapi.AppArmorNetworkRules{AllowAll: new(true)},
+		},
+	)
+	require.NoError(t, err)
+	require.Contains(t, profile, "\n  network,\n")
+	require.Contains(t, profile, "  deny network raw,")
 }
 
 // The network rules allow the listed protocols. Raw sockets are denied unless

@@ -100,6 +100,12 @@ type AppArmorNetworkRules struct {
 	// allowRaw allows raw sockets.
 	// +optional
 	AllowRaw *bool `json:"allowRaw,omitempty"`
+	// allowAll allows sockets of every family, including Unix domain
+	// sockets, which allowedProtocols does not cover. In Enforce mode, raw
+	// sockets, including raw netlink sockets, stay denied unless allowRaw is
+	// set.
+	// +optional
+	AllowAll *bool `json:"allowAll,omitempty"`
 	// allowedProtocols keeps the allowed networking protocols.
 	// +optional
 	Protocols *AppArmorAllowedProtocols `json:"allowedProtocols,omitempty"`
@@ -156,6 +162,64 @@ type AppArmorPtraceRules struct {
 	Peer string `json:"peer,omitempty"`
 }
 
+// AppArmorSignalAccess is an access which an AppArmor signal rule grants.
+// +kubebuilder:validation:Enum=send;receive
+type AppArmorSignalAccess string
+
+const (
+	// AppArmorSignalAccessSend allows sending signals to the peer.
+	AppArmorSignalAccessSend AppArmorSignalAccess = "send"
+	// AppArmorSignalAccessReceive allows receiving signals from the peer, for
+	// example the SIGTERM which the container runtime sends to stop the
+	// container.
+	AppArmorSignalAccessReceive AppArmorSignalAccess = "receive"
+)
+
+// AppArmorSignalRules stores the rules for signals. They are rendered as a
+// single "signal (<allowedAccess>) peer=<peer>," rule.
+type AppArmorSignalRules struct {
+	// allowedAccess is the list of allowed signal accesses.
+	// Valid values are "send" and "receive".
+	// +required
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=2
+	AllowedAccess []AppArmorSignalAccess `json:"allowedAccess,omitempty"`
+	// peer limits the rule to processes confined by the AppArmor profiles
+	// matching this name, for example "runc" for the signals which the
+	// container runtime runc sends on Ubuntu, where it has a profile of its
+	// own. Without a peer, the rule applies to every process.
+	// It may contain letters, digits, "_", ".", "/", "-", the globs "*" and
+	// "?", and the variable "@{profile_name}".
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^(?:[a-zA-Z0-9_./*?-]|@\{profile_name\})+$`
+	Peer string `json:"peer,omitempty"`
+}
+
+// AppArmorSystemRules stores the rules for user namespaces, mounts and
+// pivot_root, which rootless container builders like BuildKit need.
+type AppArmorSystemRules struct {
+	// allowUserns allows creating user namespaces. On hosts which restrict
+	// unprivileged user namespaces, like Ubuntu 24.04 and newer, a confined
+	// process needs it to create one. The generated profile then starts with
+	// the AppArmor 4.0 ABI, so the node needs AppArmor 4.0. The AppArmor 3.x
+	// parsers of Debian 12 and Ubuntu 22.04 do not know the ABI and the userns
+	// rule, so the profile does not load there. Without an abi rule, it
+	// depends on the parser configuration of the distribution whether socket
+	// rules are enforced. With ABI 4.0 they are, so the profile can get socket
+	// denials which it did not have before.
+	// +optional
+	AllowUserns *bool `json:"allowUserns,omitempty"`
+	// allowMount allows mounting, remounting and unmounting file systems.
+	// +optional
+	AllowMount *bool `json:"allowMount,omitempty"`
+	// allowPivotRoot allows changing the root file system with pivot_root.
+	// +optional
+	AllowPivotRoot *bool `json:"allowPivotRoot,omitempty"`
+}
+
 // AppArmorAbstract AppArmor profile which stores various allowed list for
 // executable, file, network, capabilities access.
 type AppArmorAbstract struct {
@@ -175,6 +239,13 @@ type AppArmorAbstract struct {
 	// +optional
 	//nolint:kubeapilinter // a pointer like the other rules, unset renders no rule
 	Ptrace *AppArmorPtraceRules `json:"ptrace,omitempty"`
+	// signal defines rules for signals.
+	// +optional
+	//nolint:kubeapilinter // a pointer like the other rules, unset renders no rule
+	Signal *AppArmorSignalRules `json:"signal,omitempty"`
+	// system defines rules for user namespaces, mounts and pivot_root.
+	// +optional
+	System *AppArmorSystemRules `json:"system,omitempty"`
 }
 
 // AppArmorMode describes the enforcement mode for an AppArmor profile.

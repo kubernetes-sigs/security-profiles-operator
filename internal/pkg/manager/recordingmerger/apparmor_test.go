@@ -151,3 +151,82 @@ func TestMergePtrace(t *testing.T) {
 		Peer: "@{profile_name}",
 	}, base.Spec.Abstract.Ptrace)
 }
+
+func TestMergeSignal(t *testing.T) {
+	t.Parallel()
+
+	base := &mergeableAppArmorProfile{}
+	base.Spec.Abstract = apparmorprofileapi.AppArmorAbstract{
+		Signal: &apparmorprofileapi.AppArmorSignalRules{
+			AllowedAccess: []apparmorprofileapi.AppArmorSignalAccess{
+				apparmorprofileapi.AppArmorSignalAccessSend,
+			},
+			Peer: "runc",
+		},
+	}
+
+	other := &mergeableAppArmorProfile{}
+	other.Spec.Abstract = apparmorprofileapi.AppArmorAbstract{
+		Signal: &apparmorprofileapi.AppArmorSignalRules{
+			AllowedAccess: []apparmorprofileapi.AppArmorSignalAccess{
+				apparmorprofileapi.AppArmorSignalAccessReceive,
+			},
+			Peer: "runc",
+		},
+	}
+
+	require.NoError(t, base.merge(other))
+	require.Equal(t, &apparmorprofileapi.AppArmorSignalRules{
+		AllowedAccess: []apparmorprofileapi.AppArmorSignalAccess{
+			apparmorprofileapi.AppArmorSignalAccessReceive,
+			apparmorprofileapi.AppArmorSignalAccessSend,
+		},
+		Peer: "runc",
+	}, base.Spec.Abstract.Signal)
+}
+
+// The rules of the other profile get merged, not only the ones of the first
+// profile kept.
+func TestMergeSystem(t *testing.T) {
+	t.Parallel()
+
+	base := &mergeableAppArmorProfile{}
+	base.Spec.Abstract = apparmorprofileapi.AppArmorAbstract{
+		System: &apparmorprofileapi.AppArmorSystemRules{AllowMount: new(true)},
+	}
+
+	other := &mergeableAppArmorProfile{}
+	other.Spec.Abstract = apparmorprofileapi.AppArmorAbstract{
+		System: &apparmorprofileapi.AppArmorSystemRules{
+			AllowUserns: new(true), AllowMount: new(false),
+		},
+	}
+
+	require.NoError(t, base.merge(other))
+	require.Equal(t, &apparmorprofileapi.AppArmorSystemRules{
+		AllowUserns: new(true), AllowMount: new(true),
+	}, base.Spec.Abstract.System)
+
+	empty := &mergeableAppArmorProfile{}
+	require.NoError(t, empty.merge(other))
+	require.Equal(t, other.Spec.Abstract.System, empty.Spec.Abstract.System)
+}
+
+// Normalizing a profile keeps the rules which the merger does not know.
+func TestNormalizeAppArmorProfileKeepsSignalAndSystem(t *testing.T) {
+	t.Parallel()
+
+	profile := &apparmorprofileapi.AppArmorProfile{}
+	profile.Spec.Abstract = apparmorprofileapi.AppArmorAbstract{
+		Signal: &apparmorprofileapi.AppArmorSignalRules{
+			AllowedAccess: []apparmorprofileapi.AppArmorSignalAccess{
+				apparmorprofileapi.AppArmorSignalAccessReceive,
+			},
+		},
+		System: &apparmorprofileapi.AppArmorSystemRules{AllowPivotRoot: new(true)},
+	}
+
+	require.NoError(t, normalizeAppArmorProfile(profile))
+	require.NotNil(t, profile.Spec.Abstract.Signal)
+	require.Equal(t, new(true), profile.Spec.Abstract.System.AllowPivotRoot)
+}

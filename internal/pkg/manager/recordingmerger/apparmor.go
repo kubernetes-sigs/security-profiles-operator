@@ -56,4 +56,6 @@ func setAppArmorRules(abstract, rules *apparmorprofileapi.AppArmorAbstract) {
 	abstract.Network = rules.Network
 	abstract.Capability = rules.Capability
 	abstract.Ptrace = rules.Ptrace
+	abstract.Signal = rules.Signal
+	abstract.System = rules.System
 }
