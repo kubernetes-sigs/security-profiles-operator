@@ -146,6 +146,13 @@ spec:
                   network:
                     description: network defines rules for network access.
                     properties:
+                      allowAll:
+                        description: |-
+                          allowAll allows sockets of every family, including Unix domain
+                          sockets, which allowedProtocols does not cover. In Enforce mode, raw
+                          sockets, including raw netlink sockets, stay denied unless allowRaw is
+                          set.
+                        type: boolean
                       allowRaw:
                         description: allowRaw allows raw sockets.
                         type: boolean
@@ -194,6 +201,64 @@ spec:
                         type: string
                     required:
                     - allowedAccess
+                    type: object
+                  signal:
+                    description: signal defines rules for signals.
+                    properties:
+                      allowedAccess:
+                        description: |-
+                          allowedAccess is the list of allowed signal accesses.
+                          Valid values are "send" and "receive".
+                        items:
+                          description: AppArmorSignalAccess is an access which an
+                            AppArmor signal rule grants.
+                          enum:
+                          - send
+                          - receive
+                          type: string
+                        maxItems: 2
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: set
+                      peer:
+                        description: |-
+                          peer limits the rule to processes confined by the AppArmor profiles
+                          matching this name, for example "runc" for the signals which the
+                          container runtime runc sends on Ubuntu, where it has a profile of its
+                          own. Without a peer, the rule applies to every process.
+                          It may contain letters, digits, "_", ".", "/", "-", the globs "*" and
+                          "?", and the variable "@{profile_name}".
+                        maxLength: 256
+                        minLength: 1
+                        pattern: ^(?:[a-zA-Z0-9_./*?-]|@\{profile_name\})+$
+                        type: string
+                    required:
+                    - allowedAccess
+                    type: object
+                  system:
+                    description: system defines rules for user namespaces, mounts
+                      and pivot_root.
+                    properties:
+                      allowMount:
+                        description: allowMount allows mounting, remounting and unmounting
+                          file systems.
+                        type: boolean
+                      allowPivotRoot:
+                        description: allowPivotRoot allows changing the root file
+                          system with pivot_root.
+                        type: boolean
+                      allowUserns:
+                        description: |-
+                          allowUserns allows creating user namespaces. On hosts which restrict
+                          unprivileged user namespaces, like Ubuntu 24.04 and newer, a confined
+                          process needs it to create one. The generated profile then starts with
+                          the AppArmor 4.0 ABI, so the node needs AppArmor 4.0. The AppArmor 3.x
+                          parsers of Debian 12 and Ubuntu 22.04 do not know the ABI and the userns
+                          rule, so the profile does not load there. Without an abi rule, it
+                          depends on the parser configuration of the distribution whether socket
+                          rules are enforced. With ABI 4.0 they are, so the profile can get socket
+                          denials which it did not have before.
+                        type: boolean
                     type: object
                 type: object
               mode:
@@ -5314,12 +5379,18 @@ spec:
       ? [ dyn(s.abstract.filesystem.?readOnlyPaths.orValue([])), dyn(s.abstract.filesystem.?writeOnlyPaths.orValue([])),
       dyn(s.abstract.filesystem.?readWritePaths.orValue([]))] : []), dyn(s.?abstract.?network.hasValue()
       ? [ dyn(has(s.abstract.network.allowRaw) ? [s.abstract.network.allowRaw] : []),
+      dyn(has(s.abstract.network.allowAll) ? [s.abstract.network.allowAll] : []),
       dyn(has(s.abstract.network.allowedProtocols) ? [ dyn(has(s.abstract.network.allowedProtocols.allowTcp)
       ? [s.abstract.network.allowedProtocols.allowTcp] : []), dyn(has(s.abstract.network.allowedProtocols.allowUdp)
       ? [s.abstract.network.allowedProtocols.allowUdp] : [])] : [])] : []), dyn(s.?abstract.?capability.hasValue()
       ? [ dyn(s.abstract.capability.?allowedCapabilities.orValue([]))] : []), dyn(s.?abstract.?ptrace.hasValue()
       ? [ dyn(s.abstract.ptrace.?allowedAccess.orValue([])), dyn(s.abstract.ptrace.?peer.orValue(''''))]
-      : [])] : request.kind.kind == ''SelinuxProfile'' ? [ dyn(s.?state.orValue('''')),
+      : []), dyn(s.?abstract.?signal.hasValue() ? [ dyn(s.abstract.signal.?allowedAccess.orValue([])),
+      dyn(s.abstract.signal.?peer.orValue(''''))] : []), dyn(s.?abstract.?system.hasValue()
+      ? [ dyn(has(s.abstract.system.allowUserns) ? [s.abstract.system.allowUserns]
+      : []), dyn(has(s.abstract.system.allowMount) ? [s.abstract.system.allowMount]
+      : []), dyn(has(s.abstract.system.allowPivotRoot) ? [s.abstract.system.allowPivotRoot]
+      : [])] : [])] : request.kind.kind == ''SelinuxProfile'' ? [ dyn(s.?state.orValue('''')),
       dyn(s.?mode.orValue('''')), dyn(s.?inherit.orValue([]).size() > 0 ? s.inherit.map(i,
       [ dyn(i.?kind.orValue('''')), dyn(i.?name.orValue(''''))]) : [[dyn(''System''),
       dyn(''container'')]]), dyn(s.?allow.orValue({}))] : [ dyn(s.?state.orValue('''')),

@@ -1105,10 +1105,16 @@ translates into an AppArmor policy. Its fields are:
 | `filesystem.writeOnlyPaths`                     | Paths which may be written, linked and locked (`wlk`). In `Enforce` mode, reading them is denied. |
 | `filesystem.readWritePaths`                     | Paths which may be read, written, linked and locked (`rwlk`). |
 | `network.allowRaw`                              | Allows raw sockets. If `network` is set without it, raw sockets are denied in `Enforce` mode. |
+| `network.allowAll`                              | Allows sockets of every family, including Unix domain sockets (`network,`). In `Enforce` mode, raw sockets, including raw netlink sockets, stay denied unless `allowRaw` is set. |
 | `network.allowedProtocols.allowTcp`, `allowUdp` | Allow TCP and UDP sockets. |
 | `capability.allowedCapabilities`                | Linux capabilities in lower case without the `CAP_` prefix, like `net_bind_service`. `sys_rawio` additionally allows `mount`, `remount`, `umount` and running `fsck`. |
 | `ptrace.allowedAccess`                          | Required if `ptrace` is set. One to four of `read`, `readby`, `trace` and `tracedby`, rendered as a single `ptrace (...)` rule. |
 | `ptrace.peer`                                   | Limits the ptrace rule to processes confined by matching profiles, for example `@{profile_name}` for the profile itself. Without it, the rule applies to every process. |
+| `signal.allowedAccess`                          | Required if `signal` is set. `send`, `receive` or both, rendered as a single `signal (...)` rule. |
+| `signal.peer`                                   | Limits the signal rule to processes confined by matching profiles, for example `runc`, which has a profile of its own on Ubuntu and sends the signals that stop a container. Without it, the rule applies to every process. |
+| `system.allowUserns`                            | Allows creating user namespaces (`userns,`). Hosts which restrict unprivileged user namespaces, like Ubuntu 24.04 and newer, need it for confined processes. The profile then starts with `abi <abi/4.0>,`, see the notes below. |
+| `system.allowMount`                             | Allows `mount`, `remount` and `umount`. Unlike the `sys_rawio` capability, it does not allow running `fsck`. |
+| `system.allowPivotRoot`                         | Allows `pivot_root`. |
 
 The paths are absolute and may use the AppArmor globs `*`, `**` and `?` as well
 as variables like `@{pid}`. Apart from variables, they may only contain
@@ -1149,6 +1155,34 @@ spec:
         - read
       peer: "@{profile_name}"
 ```
+
+The `system` rules, `signal` and `network.allowAll` let a profile cover rootless
+container builders like BuildKit, see
+[`examples/apparmorprofile-buildkit-rootless.yaml`](../examples/apparmorprofile-buildkit-rootless.yaml).
+The pod using it also needs a seccomp profile which allows `unshare` and
+`mount`, and unmasked `/proc` paths. Check with `Complain` mode first, the
+profile may need more capabilities, like `setpcap`, on your nodes.
+
+On Ubuntu, `runc` and `crun` have AppArmor profiles of their own. A profile
+which does not allow receiving signals from them, like
+`signal: {allowedAccess: [receive], peer: runc}`, keeps the container runtime
+from stopping the container gracefully with SIGTERM, which AppArmor denies in
+`Enforce` mode.
+
+`system.allowUserns` has these side effects:
+
+- The profile starts with `abi <abi/4.0>,`, so the node needs AppArmor 4.0. The
+  AppArmor 3.x parsers of Debian 12 and Ubuntu 22.04 have no ABI 4.0 and do
+  not know the `userns` rule, so the profile does not load there.
+- Without an `abi` rule, it depends on the parser configuration of the
+  distribution whether socket rules are enforced. With ABI 4.0 they are, so
+  `allowUserns` can bring in socket denials which the same profile did not
+  have before. `network.allowAll` allows every socket family, while
+  `network.allowedProtocols` only allows TCP and UDP.
+- Besides sockets, ABI 4.0 also covers POSIX message queues
+  (`ipc/posix_mqueue`). On kernels that support it, the parser turns on mqueue
+  mediation for every confined profile, and a profile with `allowUserns` gets
+  denials for `mq_open` and similar calls, which it has no way to allow.
 
 ### SelinuxProfile
 

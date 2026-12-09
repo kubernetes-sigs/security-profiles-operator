@@ -51,8 +51,63 @@ func UnionAppArmor(
 	result := mergerProfileToAbstract(merged)
 	addVariablePaths(&result, leftVariables, rightVariables)
 	result.Ptrace = unionPtrace(base.Ptrace, additions.Ptrace)
+	result.Signal = unionSignal(base.Signal, additions.Signal)
+	result.System = unionSystem(base.System, additions.System)
+	unionNetworkAll(&result, base.Network, additions.Network)
 
 	return result, nil
+}
+
+// unionNetworkAll merges allowAll of the network rules, which the merger does
+// not know.
+func unionNetworkAll(
+	merged *apparmorprofileapi.AppArmorAbstract,
+	left, right *apparmorprofileapi.AppArmorNetworkRules,
+) {
+	allowAll := unionBool(
+		ptr.Deref(left, apparmorprofileapi.AppArmorNetworkRules{}).AllowAll,
+		ptr.Deref(right, apparmorprofileapi.AppArmorNetworkRules{}).AllowAll,
+	)
+	if allowAll == nil {
+		return
+	}
+
+	if merged.Network == nil {
+		merged.Network = &apparmorprofileapi.AppArmorNetworkRules{}
+	}
+
+	merged.Network.AllowAll = allowAll
+}
+
+// unionSystem merges the system rules, which the merger does not know. Each
+// rule is allowed if either profile allows it.
+func unionSystem(
+	left, right *apparmorprofileapi.AppArmorSystemRules,
+) *apparmorprofileapi.AppArmorSystemRules {
+	l := ptr.Deref(left, apparmorprofileapi.AppArmorSystemRules{})
+	r := ptr.Deref(right, apparmorprofileapi.AppArmorSystemRules{})
+
+	result := &apparmorprofileapi.AppArmorSystemRules{
+		AllowUserns:    unionBool(l.AllowUserns, r.AllowUserns),
+		AllowMount:     unionBool(l.AllowMount, r.AllowMount),
+		AllowPivotRoot: unionBool(l.AllowPivotRoot, r.AllowPivotRoot),
+	}
+
+	if *result == (apparmorprofileapi.AppArmorSystemRules{}) {
+		return nil
+	}
+
+	return result
+}
+
+// unionBool returns nil if both flags are unset, and otherwise true if either
+// of them is true.
+func unionBool(left, right *bool) *bool {
+	if left == nil && right == nil {
+		return nil
+	}
+
+	return new(ptr.Deref(left, false) || ptr.Deref(right, false))
 }
 
 // unionPtrace merges the ptrace rules, which the merger does not know. Both
@@ -83,6 +138,39 @@ func unionPtrace(
 	}
 
 	return &apparmorprofileapi.AppArmorPtraceRules{
+		AllowedAccess: slices.Compact(access),
+		Peer:          peer,
+	}
+}
+
+// unionSignal merges the signal rules, which the merger does not know, like
+// unionPtrace does: a union of rules for different peers applies to every
+// peer, which allows what either of them allows.
+func unionSignal(
+	leftRules, rightRules *apparmorprofileapi.AppArmorSignalRules,
+) *apparmorprofileapi.AppArmorSignalRules {
+	left := ptr.Deref(leftRules, apparmorprofileapi.AppArmorSignalRules{})
+	right := ptr.Deref(rightRules, apparmorprofileapi.AppArmorSignalRules{})
+
+	access := slices.Concat(left.AllowedAccess, right.AllowedAccess)
+	if len(access) == 0 {
+		return nil
+	}
+
+	slices.Sort(access)
+
+	peer := left.Peer
+
+	switch {
+	case len(left.AllowedAccess) == 0:
+		peer = right.Peer
+	case len(right.AllowedAccess) == 0:
+		// Only the left rule grants anything, so its peer applies.
+	case left.Peer != right.Peer:
+		peer = ""
+	}
+
+	return &apparmorprofileapi.AppArmorSignalRules{
 		AllowedAccess: slices.Compact(access),
 		Peer:          peer,
 	}

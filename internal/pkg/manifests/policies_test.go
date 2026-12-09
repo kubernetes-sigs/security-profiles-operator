@@ -430,6 +430,7 @@ func fullSpecs() map[string]map[string]any {
 				},
 				"network": map[string]any{
 					"allowRaw": true,
+					"allowAll": true,
 					"allowedProtocols": map[string]any{
 						"allowTcp": true,
 						"allowUdp": true,
@@ -441,6 +442,15 @@ func fullSpecs() map[string]map[string]any {
 				"ptrace": map[string]any{
 					"allowedAccess": []any{"read"},
 					"peer":          "peer",
+				},
+				"system": map[string]any{
+					"allowUserns":    true,
+					"allowMount":     true,
+					"allowPivotRoot": true,
+				},
+				"signal": map[string]any{
+					"allowedAccess": []any{"receive"},
+					"peer":          "runc",
 				},
 			},
 		},
@@ -651,10 +661,13 @@ func TestSpodProfilesPolicyRoundTrip(t *testing.T) {
 				"filesystem": map[string]any{},
 				"network": map[string]any{
 					"allowRaw":         false,
+					"allowAll":         false,
 					"allowedProtocols": map[string]any{"allowTcp": false},
 				},
 				"capability": map[string]any{"allowedCapabilities": []any{}},
 				"ptrace":     map[string]any{"allowedAccess": []any{}, "peer": ""},
+				"signal":     map[string]any{"allowedAccess": []any{}, "peer": ""},
+				"system":     map[string]any{"allowUserns": false},
 			},
 		}, nil),
 		profile(
@@ -698,6 +711,7 @@ func TestSpodProfilesPolicyRoundTrip(t *testing.T) {
 
 	for _, file := range []string{
 		"apparmorprofile.yaml",
+		"apparmorprofile-buildkit-rootless.yaml",
 		"baseprofile-crun.yaml",
 		"baseprofile-runc.yaml",
 		"rawselinuxprofile.yaml",

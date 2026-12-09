@@ -84,6 +84,7 @@ spec:
       dyn(s.abstract.filesystem.?readWritePaths.orValue([]))] : []),
       dyn(s.?abstract.?network.hasValue() ? [
       dyn(has(s.abstract.network.allowRaw) ? [s.abstract.network.allowRaw] : []),
+      dyn(has(s.abstract.network.allowAll) ? [s.abstract.network.allowAll] : []),
       dyn(has(s.abstract.network.allowedProtocols) ? [
       dyn(has(s.abstract.network.allowedProtocols.allowTcp) ?
       [s.abstract.network.allowedProtocols.allowTcp] : []),
@@ -93,7 +94,14 @@ spec:
       dyn(s.abstract.capability.?allowedCapabilities.orValue([]))] : []),
       dyn(s.?abstract.?ptrace.hasValue() ? [
       dyn(s.abstract.ptrace.?allowedAccess.orValue([])),
-      dyn(s.abstract.ptrace.?peer.orValue(''))] : [])] :
+      dyn(s.abstract.ptrace.?peer.orValue(''))] : []),
+      dyn(s.?abstract.?signal.hasValue() ? [
+      dyn(s.abstract.signal.?allowedAccess.orValue([])),
+      dyn(s.abstract.signal.?peer.orValue(''))] : []),
+      dyn(s.?abstract.?system.hasValue() ? [
+      dyn(has(s.abstract.system.allowUserns) ? [s.abstract.system.allowUserns] : []),
+      dyn(has(s.abstract.system.allowMount) ? [s.abstract.system.allowMount] : []),
+      dyn(has(s.abstract.system.allowPivotRoot) ? [s.abstract.system.allowPivotRoot] : [])] : [])] :
       request.kind.kind == 'SelinuxProfile' ? [
       dyn(s.?state.orValue('')),
       dyn(s.?mode.orValue('')),

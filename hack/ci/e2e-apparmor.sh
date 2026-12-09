@@ -279,6 +279,100 @@ check_apparmor_complain_mode() {
   k delete apparmorprofile "$APPARMOR_PROFILE_NAME"
 }
 
+# profile_unloaded succeeds if the kernel has no profile of the name and mode,
+# like "test (enforce)".
+profile_unloaded() {
+  ! sudo grep -qx "$1" /sys/kernel/security/apparmor/profiles
+}
+
+# Installs the AppArmorProfile of the file, and checks that the kernel loaded
+# it in enforce mode and unloaded it on deletion. A rule or the ABI which the
+# parser of the node rejects keeps the profile from getting installed.
+check_apparmor_profile_loaded() {
+  local name="$1"
+  local file="$2"
+
+  echo "Enable Apparmor profile"
+  k patch spod spod --type=merge -p '{"spec":{"enableAppArmor":true}}'
+  wait_for_spod
+
+  echo "Installing $file"
+  k apply -f "$file"
+  if ! k wait --for=jsonpath='{.status.status}'=Installed --timeout=120s "apparmorprofile/$name"; then
+    k get apparmorprofile "$name" -o yaml
+    print_spo_logs
+    exit 1
+  fi
+
+  if profile_unloaded "$name (enforce)"; then
+    echo "The kernel did not load $name in enforce mode:"
+    sudo grep "$name" /sys/kernel/security/apparmor/profiles || true
+    exit 1
+  fi
+  echo "The kernel loaded $name in enforce mode"
+
+  echo "Deleting apparmor profile $name"
+  k delete apparmorprofile "$name"
+  if ! wait_until 12 5 profile_unloaded "$name (enforce)"; then
+    echo "The kernel still has $name loaded"
+    exit 1
+  fi
+}
+
+# Installs a profile with the rules of spec.abstract.system, spec.abstract.signal
+# and spec.abstract.network.allowAll which the parsers of AppArmor 3.0 know,
+# unlike allowUserns, which needs the AppArmor 4.0 ABI. This is the only check
+# of these rules on nodes without it, like the Debian 12 VM.
+check_apparmor_system_rules() {
+  local name="test-system-rules"
+  local file="${TMP_DIR}/${name}.yaml"
+
+  echo "-------------------------------------------------------"
+  echo "Checking installation of a profile with the system rules"
+  echo "-------------------------------------------------------"
+
+  cat <<EOT >"$file"
+---
+apiVersion: security-profiles-operator.x-k8s.io/v1
+kind: AppArmorProfile
+metadata:
+  name: $name
+spec:
+  mode: Enforce
+  abstract:
+    network:
+      allowAll: true
+    signal:
+      allowedAccess:
+        - receive
+      peer: runc
+    system:
+      allowMount: true
+      allowPivotRoot: true
+EOT
+
+  check_apparmor_profile_loaded "$name" "$file"
+}
+
+# Installs the example profile for rootless BuildKit, which uses allowUserns
+# and with it the AppArmor 4.0 ABI.
+check_apparmor_buildkit_rootless() {
+  local name="buildkit-rootless"
+  local file="examples/apparmorprofile-buildkit-rootless.yaml"
+
+  # The parser of older distributions, like Debian 12, does not have the ABI.
+  if [[ ! -e /etc/apparmor.d/abi/4.0 ]]; then
+    echo "Skipping the rootless BuildKit profile, the node has no AppArmor ABI 4.0"
+    return 0
+  fi
+
+  echo "----------------------------------------------------------"
+  echo "Checking installation of the rootless BuildKit apparmor profile"
+  echo "----------------------------------------------------------"
+
+  check_apparmor_profile_loaded "$name" "$file"
+}
+
 # Collects what is needed to debug a failure, because unlike the Go e2e
 # suite this script writes no diagnostics by itself.
 cleanup() {
@@ -317,3 +411,5 @@ install_operator
 
 check_apparmor_profile_recording
 check_apparmor_complain_mode
+check_apparmor_system_rules
+check_apparmor_buildkit_rootless
