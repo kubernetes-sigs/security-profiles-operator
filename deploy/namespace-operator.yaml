@@ -5158,15 +5158,15 @@ spec:
         - name: RESTRICT_TO_NAMESPACE
           value: NS_REPLACE
         - name: RELATED_IMAGE_SELINUXD
-          value: quay.io/security-profiles-operator/selinuxd@sha256:5700011491f0775ca7094542975f3e46ecd4716f11bd8fd260e1a5d4b0554429
+          value: quay.io/security-profiles-operator/selinuxd@sha256:d3463e54bca5629a95136bb189a356e1970098324e0b154362a288c42011be31
         - name: RELATED_IMAGE_SELINUXD_EL8
-          value: quay.io/security-profiles-operator/selinuxd-el8@sha256:5700011491f0775ca7094542975f3e46ecd4716f11bd8fd260e1a5d4b0554429
+          value: quay.io/security-profiles-operator/selinuxd-el8@sha256:d3463e54bca5629a95136bb189a356e1970098324e0b154362a288c42011be31
         - name: RELATED_IMAGE_SELINUXD_EL9
-          value: quay.io/security-profiles-operator/selinuxd-el9@sha256:575de2153b4fed15db52a9adb22b92da55bfdf387347f5e66142fe4ce8b650ec
+          value: quay.io/security-profiles-operator/selinuxd-el9@sha256:c4aab7c5cbcb4397d41c8a7b27c8d15f4afb9a85e746b682cb1dd21733d097b6
         - name: RELATED_IMAGE_SELINUXD_EL10
-          value: quay.io/security-profiles-operator/selinuxd-el10@sha256:507e949b51494a96adcf22d87d328eeddcb777803b5e669007f055a5097bd499
+          value: quay.io/security-profiles-operator/selinuxd-el10@sha256:908827c2d4ea621d5e459ef8b3821ad7090f2450a564f9a81b0d0f69d2c24590
         - name: RELATED_IMAGE_SELINUXD_FEDORA
-          value: quay.io/security-profiles-operator/selinuxd-fedora@sha256:5a5c3669cf1e7e8458c85dc56bbf6c93b028b5addf24efa52c33155be7cb6d14
+          value: quay.io/security-profiles-operator/selinuxd-fedora@sha256:1e50112f6beb50ecefb105f17a4101d72b855768bf89271cc95576916c35d8d6
         - name: OPERATOR_NAMESPACE
           valueFrom:
             fieldRef:

@@ -29,7 +29,7 @@
 set -euo pipefail
 
 # hack/update-selinuxd.sh bumps the commit, see dependencies.yaml.
-SELINUXD_COMMIT=ac41e0e41a856a59821fb66116247e2b2a9c5e95
+SELINUXD_COMMIT=67dc84961923a74750bb87e17b041a75f9b54fe9
 
 DIR=${1:?usage: $0 DIR}
 
