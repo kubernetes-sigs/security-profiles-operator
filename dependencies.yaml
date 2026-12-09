@@ -808,7 +808,7 @@ dependencies:
   # No upstream: zeitgeist knows no Go releases. hack/check-release-tags.py
   # checks for a newer patch release of the same minor version instead.
   - name: golang
-    version: 1.27.4
+    version: 1.27.5
     refPaths:
     - path: go.mod
       match: "^toolchain go"
@@ -826,7 +826,7 @@ dependencies:
   # Must be bumped together with golang above, the digest of the image the
   # Cloud Build steps run in.
   - name: golang-image-digest
-    version: sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea
+    version: sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
     refPaths:
     - path: cloudbuild.yaml
       match: "name: golang:"
@@ -837,13 +837,13 @@ dependencies:
   # go<version>.linux-<arch>.tar.gz from https://go.dev/dl/. The test VMs of
   # hack/ci/Vagrantfile-* read the amd64 one from Dockerfile.ubi.
   - name: golang-sha256-linux-amd64
-    version: 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+    version: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
     refPaths:
     - path: Dockerfile.ubi
       match: "^ARG GO_SHA256_amd64="
 
   - name: golang-sha256-linux-arm64
-    version: 3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
+    version: 6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
     refPaths:
     - path: Dockerfile.ubi
       match: "^ARG GO_SHA256_arm64="
@@ -1066,7 +1066,7 @@ dependencies:
         match: "^PROTOC_SHA256_darwin_arm64"
 
   - name: hadolint
-    version: v2.15.1
+    version: v2.16.1
     upstream:
       flavour: github
       url: hadolint/hadolint
@@ -1077,25 +1077,25 @@ dependencies:
   # Must be bumped together with hadolint above, see checksums.sha256 of the
   # release.
   - name: hadolint-sha256-linux-amd64
-    version: c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507
+    version: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
     refPaths:
       - path: Makefile
         match: "^HADOLINT_SHA256_linux_amd64"
 
   - name: hadolint-sha256-linux-arm64
-    version: f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d
+    version: 1456de767eff1cdd566a4a2f73d600f98d9f7af7e010212de98b40a02e02802e
     refPaths:
       - path: Makefile
         match: "^HADOLINT_SHA256_linux_arm64"
 
   - name: hadolint-sha256-darwin-amd64
-    version: ffe9bb18b23d5ed1eae50237aecdbb523d016e96da0bd4e7aa432040acfc3fde
+    version: a92fe0bfefe1d4aa5082c54ad051f1e9c8b5b21f0a9cfa475867ee1cd5882672
     refPaths:
       - path: Makefile
         match: "^HADOLINT_SHA256_darwin_amd64"
 
   - name: hadolint-sha256-darwin-arm64
-    version: 5c09f3213f8e40406abe048233d985eebef336d4a6a20021be47fadb6cf480a2
+    version: 9c04539bd0eb6306b07bb42431013ddc2099f3d3e2363449df11709008d61712
     refPaths:
       - path: Makefile
         match: "^HADOLINT_SHA256_darwin_arm64"

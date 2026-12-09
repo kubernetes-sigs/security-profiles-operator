@@ -59,7 +59,7 @@ steps:
       exit $$status
   # Attesting runs after publishing, so that a failure there doesn't keep the
   # profiles and the chart from being published.
-  - name: golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea
+  - name: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
     entrypoint: bash
     env:
       - TAG=$_GIT_TAG
@@ -72,7 +72,7 @@ steps:
     - ./hack/attest-images.sh
   # Fails the build when a digest it pushed or found published misses its
   # signature or one of its attestations, see hack/verify-attestations.sh.
-  - name: golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea
+  - name: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
     entrypoint: bash
     env:
       - BUILD_ID=$BUILD_ID
@@ -86,7 +86,7 @@ steps:
   # Attaches the provenance of the build workflow to the profiles, which may
   # wait for that workflow, so it runs after everything else got published and
   # attested, and only waits as long as the build timeout leaves time.
-  - name: golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea
+  - name: golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
     entrypoint: bash
     env:
       - BUILD_ID=$BUILD_ID
