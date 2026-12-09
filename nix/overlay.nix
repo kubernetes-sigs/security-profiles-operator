@@ -5,10 +5,10 @@ self: super:
   # The Go release of go.mod, which nixpkgs-unstable may lag behind. Drop the
   # override once nixpkgs has it, make verify-go-version checks the version.
   go_1_27 = super.go_1_27.overrideAttrs (finalAttrs: old: {
-    version = "1.27.4"; # golang in dependencies.yaml
+    version = "1.27.5"; # golang in dependencies.yaml
     src = super.fetchurl {
       url = "https://go.dev/dl/go${finalAttrs.version}.src.tar.gz";
-      hash = "sha256-c8+4VxrsDAEXdofbhxY9Rqog6XeWcncokaoXZU2aYJk=";
+      hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
     };
   });
 
