@@ -18,7 +18,7 @@ set -euo pipefail
 # shellcheck source=hack/lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
 
-KUBERNIX_VERSION=v1.0.0
+KUBERNIX_VERSION=v1.1.0
 KUBERNIX_ROOT=/var/lib/kubernix
 KUBERNIX_NODE=kubernix
 KUBERNIX_LOG=${RUNNER_TEMP:-/tmp}/kubernix.log
@@ -26,8 +26,8 @@ KUBERNIX_LOG=${RUNNER_TEMP:-/tmp}/kubernix.log
 export SPO_KUBELET_DIR=$KUBERNIX_ROOT/kubelet/$KUBERNIX_NODE/run
 
 declare -A KUBERNIX_SHA256=(
-  [x86_64]=f49601e95b2326a9833478644b102efa7550011c3854665fa5f993767b0d296c
-  [aarch64]=2253813bc8714d395555c96c35de797ce63beb7093daf3c44bb5ce376f479ba4
+  [x86_64]=917afb01b678c6309bfe61e5fe6ea6a982549b1d7974cef6c9bfe9d77f9a42c4
+  [aarch64]=be96752eee7ae056544c6aa71132ebf331aac2fd7b9f1930b1de4ecb2f287945
 )
 
 # Runs a command in the Nix environment of the running cluster, which provides
