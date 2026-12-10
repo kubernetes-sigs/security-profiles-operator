@@ -68,7 +68,7 @@ in
         arm64 = "sha256-YE8I4Pq9Y6WIUyEM7kjx7dFqp5u+8VoafY8H+fT+L3I="; # runc arm64
       };
 
-  # podman does not run the cluster workloads, so it keeps the runtimes it was
+  # podman does not run the cluster workloads, so it keeps the runtime it was
   # built with. Otherwise it would be built from source instead of substituted.
-  podman = prev.podman.override { inherit (prev) crun runc; };
+  podman = prev.podman.override { inherit (prev) crun; };
 }
