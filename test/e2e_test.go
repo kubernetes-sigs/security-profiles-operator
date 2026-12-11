@@ -394,9 +394,9 @@ func (e *e2e) testCases() []testCase {
 
 const (
 	// bpfEnricherIssue marks the log enricher test case with the BPF
-	// source, which no CI job runs yet, see E2E_TEST_BPF_LOG_ENRICHER in
-	// doc/hacking.md. A quarantined case which fails on retry fails the
-	// flaky test step, so it gets enabled once it passed on a node.
+	// source, which only the Ubuntu e2e job runs, see
+	// E2E_TEST_BPF_LOG_ENRICHER in doc/hacking.md. A quarantined case which
+	// fails on retry fails the flaky test step.
 	bpfEnricherIssue = "needs nodes with AppArmor for its kprobe on aa_audit, not proven in CI yet"
 	// newTestCaseIssue marks new test cases, which start quarantined, see
 	// doc/hacking.md.
