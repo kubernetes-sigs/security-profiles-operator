@@ -14,14 +14,14 @@
 
 GO ?= go
 
-GOLANGCI_LINT_VERSION = v2.15.0
+GOLANGCI_LINT_VERSION = v2.16.0
 # Checksums of the golangci-lint release archives per GOOS_GOARCH, see
 # golangci-lint-<version>-checksums.txt of the release. Bump them together
 # with the version above.
-GOLANGCI_LINT_SHA256_linux_amd64 = 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
-GOLANGCI_LINT_SHA256_linux_arm64 = b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
-GOLANGCI_LINT_SHA256_darwin_amd64 = 767b899a28285e88ded2823d5dcc4bc5ef681173eb2d80f029a7b17ee4ece3b8
-GOLANGCI_LINT_SHA256_darwin_arm64 = d1e409481a8ca846c4bc97e781eb5cb1bd5c23353a0b3977a1cbda1b1b6447d5
+GOLANGCI_LINT_SHA256_linux_amd64 = 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
+GOLANGCI_LINT_SHA256_linux_arm64 = 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066
+GOLANGCI_LINT_SHA256_darwin_amd64 = 7710ab59de86192b35ec8426689c2f872a76ee4bd9bb32d1b5250a46bcdbe073
+GOLANGCI_LINT_SHA256_darwin_arm64 = 8f3104e0d219eab74e020263cc3b7a19f5b8868bbf4778ccce2eaaa86bfe5bcf
 REPO_INFRA_VERSION = v0.2.6
 # Checksum of hack/verify_boilerplate.py of REPO_INFRA_VERSION.
 VERIFY_BOILERPLATE_SHA256 = 3ee0139a0a2865ad2e9674012a2459d56f4009844aa1b430119d0da4c603da95
@@ -40,7 +40,7 @@ OPM_SHA256_darwin_amd64 = a448e5972689036cb1168b83e18195b193bb513399c234d402c425
 OPM_SHA256_darwin_arm64 = 0ce2671c543e637ae24cb98dfeeec1a9554e3955a72c59eb872750eaf915627f
 ZEITGEIST_VERSION = v0.11.0
 MDTOC_VERSION = v1.4.0
-GOVULNCHECK_VERSION = v1.10.0
+GOVULNCHECK_VERSION = v1.11.0
 GOTESTSUM_VERSION = v1.13.0
 # setup-envtest downloads the kube-apiserver and etcd binaries of the
 # integration tests. It is released together with controller-runtime, so it
@@ -53,14 +53,14 @@ SHELLCHECK_SHA256_linux_amd64 = 28827970d4166f58329182a0593f506ea54b40e34f18414f
 SHELLCHECK_SHA256_linux_arm64 = ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
 SHELLCHECK_SHA256_darwin_amd64 = 31b90f7479ff233e612e5a30b8120bd16194bc7453e9dfdbec40328ad791850a
 SHELLCHECK_SHA256_darwin_arm64 = 4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a
-PROTOC_VERSION = v36.2
+PROTOC_VERSION = v37.0
 # Checksums of the protoc release archives per GOOS_GOARCH, bump them together
 # with the version above. The version ends up in the headers of the generated
 # GRPC code.
-PROTOC_SHA256_linux_amd64 = 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
-PROTOC_SHA256_linux_arm64 = 8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f3f1852f6a
-PROTOC_SHA256_darwin_amd64 = 228cc7add4616cc14ca5e80dee83209d44449a7aee95a914ae748fa374efb078
-PROTOC_SHA256_darwin_arm64 = 9cd98a532c5c5e0c4161314de0225de27e4c8a323917b6ea7b1b714d3ae23466
+PROTOC_SHA256_linux_amd64 = afa8f4004b4c8f446c03359258f6819d57bf061e6a92d5d52b42949a28c6ba88
+PROTOC_SHA256_linux_arm64 = 65c266336ad9eaa4ba9eea385ba33f226286dedb04f299bc428f359bafa78460
+PROTOC_SHA256_darwin_amd64 = 2ae4e1a0ca71e5739b744671869cce9fde774191d49da2fe88a945c2f8429cea
+PROTOC_SHA256_darwin_arm64 = 72926acc267c6da43ae81b8d1ba099c700a6a453d517e44ee12980f05cd59be5
 HADOLINT_VERSION = v2.16.1
 # Checksums of the hadolint release binaries per GOOS_GOARCH, see
 # checksums.sha256 of the release. Bump them together with the version above.
@@ -78,7 +78,7 @@ ZIZMOR_SHA256_darwin_amd64 = 8b609d38243c6dd6ddd29bf93d02d886eb507383fe4735b1cde
 ZIZMOR_SHA256_darwin_arm64 = 68516d45723aac36e9c87c47d56e8418009fcb919c6ceb44514d85b9d0c1c011
 KUBECONFORM_VERSION = v0.8.0
 KUBE_LINTER_VERSION = v0.8.3
-YQ_VERSION = 4.54.3
+YQ_VERSION = 4.55.1
 # The oldest Kubernetes release the manifests are validated against, see
 # minimum-kubernetes in dependencies.yaml.
 MIN_KUBERNETES_VERSION = 1.30.0

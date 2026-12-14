@@ -1714,6 +1714,7 @@ func validateProfile(
 }
 
 func saveProfileOnDisk(fileName string, content []byte) (updated bool, err error) {
+	//nolint:gosec // others may list the profile directories, as they always could
 	if err := os.MkdirAll(path.Dir(fileName), dirPermissionMode); err != nil {
 		return false, fmt.Errorf("%w: %w", errCreatingOperatorDir, err)
 	}

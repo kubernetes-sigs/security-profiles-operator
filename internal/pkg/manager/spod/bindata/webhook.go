@@ -1898,7 +1898,7 @@ var webhookPDB = &policyv1.PodDisruptionBudget{
 	Spec: policyv1.PodDisruptionBudgetSpec{
 		MinAvailable: new(intstr.FromInt32(1)),
 		// Crash looping replicas must not block node drains.
-		UnhealthyPodEvictionPolicy: ptr.To(policyv1.AlwaysAllow),
+		UnhealthyPodEvictionPolicy: new(policyv1.AlwaysAllow),
 		Selector: &metav1.LabelSelector{
 			MatchLabels: map[string]string{
 				labelApp:  config.OperatorName,

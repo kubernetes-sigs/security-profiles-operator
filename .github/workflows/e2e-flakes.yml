@@ -17,7 +17,7 @@ on:
 
 env:
   # The version of nix the kubernix jobs install, see nix in dependencies.yaml.
-  NIX_VERSION: '2.36.0'
+  NIX_VERSION: '2.36.1'
 
 permissions: {}
 
