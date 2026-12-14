@@ -21,10 +21,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
 install_yq() {
   echo "Installing yq"
   local arch sha256 download
-  YQ_VERSION=4.54.3
+  YQ_VERSION=4.55.1
   # Bump together with YQ_VERSION, see dependencies.yaml.
-  YQ_SHA256_amd64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
-  YQ_SHA256_arm64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
+  YQ_SHA256_amd64=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
+  YQ_SHA256_arm64=69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9
   case "$(uname -m)" in
   x86_64) arch=amd64 sha256=$YQ_SHA256_amd64 ;;
   aarch64) arch=arm64 sha256=$YQ_SHA256_arm64 ;;

@@ -60,6 +60,7 @@ func (m *Metrics) ServeGRPC(ctx context.Context) error {
 	// The enrichers and the bpf recorder run as root without DAC_OVERRIDE, so
 	// they connect through the group of the pod fsGroup, which the socket
 	// inherits from the rootless daemon.
+	//nolint:gosec // the group of the clients needs write access, see above
 	if err := os.Chmod(config.GRPCServerSocketMetrics, socketMode); err != nil {
 		return errors.Join(fmt.Errorf("change GRPC socket mode: %w", err), listener.Close())
 	}

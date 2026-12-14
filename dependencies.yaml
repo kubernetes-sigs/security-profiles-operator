@@ -1,6 +1,6 @@
 dependencies:
   - name: golangci-lint
-    version: 2.15.0
+    version: 2.16.0
     upstream:
       flavour: github
       url: golangci/golangci-lint
@@ -13,25 +13,25 @@ dependencies:
   # Must be bumped together with golangci-lint above, see
   # golangci-lint-<version>-checksums.txt of the release.
   - name: golangci-lint-sha256-linux-amd64
-    version: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+    version: 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
     refPaths:
     - path: Makefile
       match: "^GOLANGCI_LINT_SHA256_linux_amd64"
 
   - name: golangci-lint-sha256-linux-arm64
-    version: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
+    version: 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066
     refPaths:
     - path: Makefile
       match: "^GOLANGCI_LINT_SHA256_linux_arm64"
 
   - name: golangci-lint-sha256-darwin-amd64
-    version: 767b899a28285e88ded2823d5dcc4bc5ef681173eb2d80f029a7b17ee4ece3b8
+    version: 7710ab59de86192b35ec8426689c2f872a76ee4bd9bb32d1b5250a46bcdbe073
     refPaths:
     - path: Makefile
       match: "^GOLANGCI_LINT_SHA256_darwin_amd64"
 
   - name: golangci-lint-sha256-darwin-arm64
-    version: d1e409481a8ca846c4bc97e781eb5cb1bd5c23353a0b3977a1cbda1b1b6447d5
+    version: 8f3104e0d219eab74e020263cc3b7a19f5b8868bbf4778ccce2eaaa86bfe5bcf
     refPaths:
     - path: Makefile
       match: "^GOLANGCI_LINT_SHA256_darwin_arm64"
@@ -481,7 +481,7 @@ dependencies:
       match: "^ARG BUILD_IMAGE="
 
   - name: nix
-    version: 2.36.0
+    version: 2.36.1
     upstream:
       flavour: github
       url: NixOS/nix
@@ -497,7 +497,7 @@ dependencies:
 
   # Must be bumped together with nix above.
   - name: nix-sha256
-    version: c4d1aed088f62aa729823cffa3269e880de6ce6102fecb8909f2821eedb2f2eb
+    version: f2e2db957cdd61d1553e1080e984044413cf46c714ce06ba2e2cc9b84297e678
     refPaths:
     - path: Dockerfile.build-image
       match: "^ARG NIX_SHA256"
@@ -518,7 +518,7 @@ dependencies:
   # The BuildKit of the reproducible image builds, on Cloud Build and in the
   # image-reproducible workflow alike.
   - name: buildkit
-    version: v0.35.1
+    version: v0.35.2
     upstream:
       flavour: github
       url: moby/buildkit
@@ -528,7 +528,7 @@ dependencies:
 
   # Must be bumped together with buildkit above.
   - name: buildkit-digest
-    version: sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+    version: sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
     refPaths:
     - path: hack/image-cross.sh
       match: "^BUILDKIT_DIGEST="
@@ -937,7 +937,7 @@ dependencies:
   # No upstream: golang/vuln publishes no current GitHub releases.
   # hack/check-release-tags.py checks the module proxy instead.
   - name: govulncheck
-    version: v1.10.0
+    version: v1.11.0
     refPaths:
       - path: Makefile
         match: "^GOVULNCHECK_VERSION"
@@ -973,7 +973,7 @@ dependencies:
         match: "version: v0\\."
 
   - name: yq
-    version: 4.54.3
+    version: 4.55.1
     upstream:
       flavour: github
       url: mikefarah/yq
@@ -985,13 +985,13 @@ dependencies:
 
   # Must be bumped together with yq above.
   - name: yq-sha256-linux-amd64
-    version: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+    version: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
     refPaths:
       - path: hack/ci/install-yq.sh
         match: "YQ_SHA256_amd64="
 
   - name: yq-sha256-linux-arm64
-    version: 89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
+    version: 69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9
     refPaths:
       - path: hack/ci/install-yq.sh
         match: "YQ_SHA256_arm64="
@@ -1034,7 +1034,7 @@ dependencies:
   # No upstream: zeitgeist cannot parse the two part release tags of
   # protocolbuffers/protobuf, like v36.2, see kustomize.
   - name: protoc
-    version: v36.2
+    version: v37.0
     refPaths:
       - path: Makefile
         match: "^PROTOC_VERSION"
@@ -1042,25 +1042,25 @@ dependencies:
   # Must be bumped together with protoc above, the checksums of the release
   # archives.
   - name: protoc-sha256-linux-amd64
-    version: 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
+    version: afa8f4004b4c8f446c03359258f6819d57bf061e6a92d5d52b42949a28c6ba88
     refPaths:
       - path: Makefile
         match: "^PROTOC_SHA256_linux_amd64"
 
   - name: protoc-sha256-linux-arm64
-    version: 8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f3f1852f6a
+    version: 65c266336ad9eaa4ba9eea385ba33f226286dedb04f299bc428f359bafa78460
     refPaths:
       - path: Makefile
         match: "^PROTOC_SHA256_linux_arm64"
 
   - name: protoc-sha256-darwin-amd64
-    version: 228cc7add4616cc14ca5e80dee83209d44449a7aee95a914ae748fa374efb078
+    version: 2ae4e1a0ca71e5739b744671869cce9fde774191d49da2fe88a945c2f8429cea
     refPaths:
       - path: Makefile
         match: "^PROTOC_SHA256_darwin_amd64"
 
   - name: protoc-sha256-darwin-arm64
-    version: 9cd98a532c5c5e0c4161314de0225de27e4c8a323917b6ea7b1b714d3ae23466
+    version: 72926acc267c6da43ae81b8d1ba099c700a6a453d517e44ee12980f05cd59be5
     refPaths:
       - path: Makefile
         match: "^PROTOC_SHA256_darwin_arm64"
