@@ -1197,7 +1197,7 @@ dependencies:
   # here. hack/update-selinuxd.sh resolves the current digests, the
   # dependencies workflow fails when they moved.
   - name: selinuxd-digest
-    version: sha256:d3463e54bca5629a95136bb189a356e1970098324e0b154362a288c42011be31
+    version: sha256:285e723828bff87fc0f7bfaf29126e2165e08664d6217a083c6ffbfb022f1ca8
     refPaths:
       - path: deploy/kustomize-deployment/manager_deployment.yaml
         match: "value: quay.io/security-profiles-operator/selinuxd@"
@@ -1205,7 +1205,7 @@ dependencies:
         match: "# quay.io/security-profiles-operator/selinuxd:latest$"
 
   - name: selinuxd-el8-digest
-    version: sha256:d3463e54bca5629a95136bb189a356e1970098324e0b154362a288c42011be31
+    version: sha256:285e723828bff87fc0f7bfaf29126e2165e08664d6217a083c6ffbfb022f1ca8
     refPaths:
       - path: deploy/kustomize-deployment/manager_deployment.yaml
         match: "value: quay.io/security-profiles-operator/selinuxd-el8@"
@@ -1213,7 +1213,7 @@ dependencies:
         match: "# quay.io/security-profiles-operator/selinuxd-el8:latest$"
 
   - name: selinuxd-el9-digest
-    version: sha256:c4aab7c5cbcb4397d41c8a7b27c8d15f4afb9a85e746b682cb1dd21733d097b6
+    version: sha256:83e9ac2a9dbf2217d7b07e9a586bd2ac25eb893802dd4e7e32a144e5868959de
     refPaths:
       - path: deploy/kustomize-deployment/manager_deployment.yaml
         match: "value: quay.io/security-profiles-operator/selinuxd-el9@"
@@ -1221,7 +1221,7 @@ dependencies:
         match: "# quay.io/security-profiles-operator/selinuxd-el9:latest$"
 
   - name: selinuxd-el10-digest
-    version: sha256:908827c2d4ea621d5e459ef8b3821ad7090f2450a564f9a81b0d0f69d2c24590
+    version: sha256:2767b2f54aaf6e15218368a472fe1608bea9f17ca0bb7eb13d9f75b067687977
     refPaths:
       - path: deploy/kustomize-deployment/manager_deployment.yaml
         match: "value: quay.io/security-profiles-operator/selinuxd-el10@"
@@ -1229,7 +1229,7 @@ dependencies:
         match: "# quay.io/security-profiles-operator/selinuxd-el10:latest$"
 
   - name: selinuxd-fedora-digest
-    version: sha256:1e50112f6beb50ecefb105f17a4101d72b855768bf89271cc95576916c35d8d6
+    version: sha256:741856ca4477441a6dbabc0a2d0c42c03d6d8aae174fb67c7517eeeb596fcd51
     refPaths:
       - path: deploy/kustomize-deployment/manager_deployment.yaml
         match: "value: quay.io/security-profiles-operator/selinuxd-fedora@"
