@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/semaphore"
 	"oras.land/oras-go/v2/content"
@@ -482,7 +483,21 @@ func copyCachedNodeWithReference(ctx context.Context, src *cas.Proxy, dst regist
 }
 
 // resolveRoot resolves the source reference to the root node.
+// If srcRef is a digest, the root node must have that digest.
 func resolveRoot(ctx context.Context, src ReadOnlyTarget, srcRef string, proxy *cas.Proxy) (ocispec.Descriptor, error) {
+	root, err := resolveRootNode(ctx, src, srcRef, proxy)
+	if err != nil {
+		return ocispec.Descriptor{}, err
+	}
+	if dgst := digest.Digest(srcRef); dgst.Validate() == nil && root.Digest != dgst {
+		err := fmt.Errorf("%w: reference %s resolved to %s", content.ErrMismatchedDigest, srcRef, root.Digest)
+		return ocispec.Descriptor{}, newCopyError("Resolve", CopyErrorOriginSource, err)
+	}
+	return root, nil
+}
+
+// resolveRootNode resolves the source reference to the root node.
+func resolveRootNode(ctx context.Context, src ReadOnlyTarget, srcRef string, proxy *cas.Proxy) (ocispec.Descriptor, error) {
 	refFetcher, ok := src.(registry.ReferenceFetcher)
 	if !ok {
 		desc, err := src.Resolve(ctx, srcRef)
