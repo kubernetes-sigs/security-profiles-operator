@@ -133,20 +133,26 @@ func (r *Rekor) GetTransparencyLogEntry(ctx context.Context, keyOrCertPEM []byte
 func (r *Rekor) getRekorV2TLE(ctx context.Context, keyOrCertPEM []byte, b *protobundle.Bundle) (*protorekor.TransparencyLogEntry, error) {
 	dsseEnvelope := b.GetDsseEnvelope()
 	messageSignature := b.GetMessageSignature()
-	verificationMaterial := b.GetVerificationMaterial()
-	bundleCertificate := verificationMaterial.GetCertificate()
 
 	block, _ := pem.Decode(keyOrCertPEM)
-	keyOrCertDER := block.Bytes
+	if block == nil {
+		return nil, errors.New("failed to decode PEM block")
+	}
 
 	// Determine the signing algorithm for the public key
 	var pubKey crypto.PublicKey
 	var err error
+	verifier := &rekortilespb.Verifier{}
 	switch block.Type {
 	case "PUBLIC KEY":
 		pubKey, err = x509.ParsePKIXPublicKey(block.Bytes)
 		if err != nil {
 			return nil, err
+		}
+		verifier.Verifier = &rekortilespb.Verifier_PublicKey{
+			PublicKey: &rekortilespb.PublicKey{
+				RawBytes: block.Bytes,
+			},
 		}
 	case "CERTIFICATE":
 		c, err := x509.ParseCertificate(block.Bytes)
@@ -154,6 +160,11 @@ func (r *Rekor) getRekorV2TLE(ctx context.Context, keyOrCertPEM []byte, b *proto
 			return nil, err
 		}
 		pubKey = c.PublicKey
+		verifier.Verifier = &rekortilespb.Verifier_X509Certificate{
+			X509Certificate: &protocommon.X509Certificate{
+				RawBytes: block.Bytes,
+			},
+		}
 	default:
 		return nil, fmt.Errorf("unknown key type: %s", block.Type)
 	}
@@ -167,20 +178,7 @@ func (r *Rekor) getRekorV2TLE(ctx context.Context, keyOrCertPEM []byte, b *proto
 		return nil, fmt.Errorf("getting algorithm details: %w", err)
 	}
 
-	verifier := &rekortilespb.Verifier{KeyDetails: algoDetails.GetSignatureAlgorithm()}
-	if bundleCertificate != nil {
-		verifier.Verifier = &rekortilespb.Verifier_X509Certificate{
-			X509Certificate: &protocommon.X509Certificate{
-				RawBytes: keyOrCertDER,
-			},
-		}
-	} else {
-		verifier.Verifier = &rekortilespb.Verifier_PublicKey{
-			PublicKey: &rekortilespb.PublicKey{
-				RawBytes: keyOrCertDER,
-			},
-		}
-	}
+	verifier.KeyDetails = algoDetails.GetSignatureAlgorithm()
 
 	var req any
 	switch {

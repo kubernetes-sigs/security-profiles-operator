@@ -38,6 +38,8 @@ type TimestampAuthorityOptions struct {
 	Transport http.RoundTripper
 	// Optional User-Agent prefix for requests; sigstore-go/<version> is always appended
 	UserAgent string
+	// Optional request for the TSA to include its certificate chain in the timestamp token (RFC 3161 certReq)
+	RequestCertificates bool
 }
 
 type TimestampAuthority struct {
@@ -69,6 +71,7 @@ func (ta *TimestampAuthority) GetTimestamp(ctx context.Context, signature []byte
 	req := &timestamp.Request{
 		HashAlgorithm: crypto.SHA256,
 		HashedMessage: signatureHash[:],
+		Certificates:  ta.options.RequestCertificates,
 	}
 	reqBytes, err := req.Marshal()
 	if err != nil {

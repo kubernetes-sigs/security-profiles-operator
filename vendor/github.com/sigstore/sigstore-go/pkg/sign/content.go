@@ -15,7 +15,10 @@
 package sign
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 
 	protobundle "github.com/sigstore/protobuf-specs/gen/pb-go/bundle/v1"
 	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
@@ -29,12 +32,43 @@ type Content interface {
 	Bundle(bundle *protobundle.Bundle, signature, digest []byte, hashAlgorithm protocommon.HashAlgorithm)
 }
 
+// TODO: Move PreAuthEncodingReader into Content and remove StreamingContent in v2.0.
+
+// StreamingContent is an optional extension to Content for streaming
+// pre-authentication encoding without buffering in memory.
+type StreamingContent interface {
+	Content
+	// Return a reader for the data to be signed
+	PreAuthEncodingReader() (io.Reader, error)
+}
+
+var (
+	_ StreamingContent = (*PlainData)(nil)
+	_ StreamingContent = (*DSSEData)(nil)
+)
+
 type PlainData struct {
+	// Deprecated: Use DataReader instead.
 	Data []byte
+	// Streams the artifact bytes. Cannot be set together with Data.
+	DataReader io.Reader
 }
 
 func (pd *PlainData) PreAuthEncoding() []byte {
+	if pd.DataReader != nil {
+		panic("PlainData with DataReader does not support PreAuthEncoding")
+	}
 	return pd.Data
+}
+
+func (pd *PlainData) PreAuthEncodingReader() (io.Reader, error) {
+	if pd.Data != nil && pd.DataReader != nil {
+		return nil, errors.New("PlainData cannot specify both Data and DataReader")
+	}
+	if pd.DataReader != nil {
+		return pd.DataReader, nil
+	}
+	return bytes.NewReader(pd.Data), nil
 }
 
 func (pd *PlainData) Bundle(bundle *protobundle.Bundle, signature, digest []byte, hashAlgorithm protocommon.HashAlgorithm) {
@@ -57,6 +91,10 @@ type DSSEData struct {
 func (d *DSSEData) PreAuthEncoding() []byte {
 	pae := fmt.Sprintf("DSSEv1 %d %s %d %s", len(d.PayloadType), d.PayloadType, len(d.Data), d.Data)
 	return []byte(pae)
+}
+
+func (d *DSSEData) PreAuthEncodingReader() (io.Reader, error) {
+	return bytes.NewReader(d.PreAuthEncoding()), nil
 }
 
 func (d *DSSEData) Bundle(bundle *protobundle.Bundle, signature, _ []byte, _ protocommon.HashAlgorithm) {

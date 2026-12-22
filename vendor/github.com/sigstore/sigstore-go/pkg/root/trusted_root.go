@@ -147,10 +147,9 @@ func ParseTransparencyLogs(tlogs []*prototrustroot.TransparencyLogInstance) (tra
 		}
 
 		tlogEntry := &TransparencyLog{
-			BaseURL:           tlog.GetBaseUrl(),
-			ID:                tlog.GetLogId().GetKeyId(),
-			HashFunc:          hashFunc,
-			SignatureHashFunc: crypto.SHA256,
+			BaseURL:  tlog.GetBaseUrl(),
+			ID:       tlog.GetLogId().GetKeyId(),
+			HashFunc: hashFunc,
 		}
 
 		switch tlog.GetPublicKey().GetKeyDetails() {

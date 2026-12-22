@@ -42,6 +42,17 @@ type Keypair interface {
 	SignData(ctx context.Context, data []byte) ([]byte, []byte, error)
 }
 
+// TODO: Move SignDigest into Keypair and remove DigestKeypair in v2.0.
+
+// DigestKeypair is an optional extension to Keypair for signing precomputed digests,
+// allowing PlainData.DataReader to stream without buffering.
+type DigestKeypair interface {
+	Keypair
+	SignDigest(ctx context.Context, digest []byte) ([]byte, error)
+}
+
+var _ DigestKeypair = (*EphemeralKeypair)(nil)
+
 type EphemeralKeypairOptions struct {
 	// Optional fingerprint for public key
 	Hint []byte
@@ -178,4 +189,16 @@ func (e *EphemeralKeypair) SignData(_ context.Context, data []byte) ([]byte, []b
 		return nil, nil, err
 	}
 	return signature, dataToSign, nil
+}
+
+// SignDigest signs a precomputed digest using the keypair's configured hash algorithm.
+func (e *EphemeralKeypair) SignDigest(_ context.Context, digest []byte) ([]byte, error) {
+	hf := e.algDetails.GetHashType()
+	if hf == crypto.Hash(0) {
+		return nil, fmt.Errorf("signing algorithm %s does not support signing precomputed digests", e.algDetails.GetSignatureAlgorithm())
+	}
+	if len(digest) != hf.Size() {
+		return nil, fmt.Errorf("unexpected digest length %d for hash algorithm %s (expected %d)", len(digest), hf, hf.Size())
+	}
+	return e.privKey.Sign(rand.Reader, digest, hf)
 }
