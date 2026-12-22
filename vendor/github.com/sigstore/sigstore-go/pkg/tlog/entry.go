@@ -17,8 +17,6 @@ package tlog
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -549,10 +547,11 @@ func VerifySET(entry *Entry, verifiers map[string]*root.TransparencyLog) error {
 		return fmt.Errorf("canonicalizing: %w", err)
 	}
 
-	hash := sha256.Sum256(canonicalized)
-	if ecdsaPublicKey, ok := verifier.PublicKey.(*ecdsa.PublicKey); !ok {
-		return fmt.Errorf("unsupported public key type: %T", verifier.PublicKey)
-	} else if !ecdsa.VerifyASN1(ecdsaPublicKey, hash[:], entry.signedEntryTimestamp) {
+	sigVerifier, err := signature.LoadVerifier(verifier.PublicKey, verifier.SignatureHashFunc)
+	if err != nil {
+		return fmt.Errorf("loading verifier: %w", err)
+	}
+	if err := sigVerifier.VerifySignature(bytes.NewReader(entry.signedEntryTimestamp), bytes.NewReader(canonicalized)); err != nil {
 		return errors.New("unable to verify SET")
 	}
 	return nil

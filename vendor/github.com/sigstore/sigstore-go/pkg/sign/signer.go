@@ -17,9 +17,12 @@ package sign
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 
 	protobundle "github.com/sigstore/protobuf-specs/gen/pb-go/bundle/v1"
 	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
@@ -77,7 +80,7 @@ func Bundle(content Content, keypair Keypair, opts BundleOptions) (*protobundle.
 	verifierOptions := []verify.VerifierOption{}
 
 	// Sign content and add to bundle
-	signature, digest, err := keypair.SignData(opts.Context, content.PreAuthEncoding())
+	signature, digest, rawData, err := signContent(opts.Context, content, keypair)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +229,11 @@ func Bundle(content Content, keypair Keypair, opts BundleOptions) (*protobundle.
 		// referenced the artifact(s) they intended.
 		artifactOpts := verify.WithoutArtifactUnsafe()
 		if bundle.GetMessageSignature() != nil {
-			artifactOpts = verify.WithArtifact(bytes.NewReader(content.PreAuthEncoding()))
+			if rawData != nil {
+				artifactOpts = verify.WithArtifact(bytes.NewReader(rawData))
+			} else {
+				artifactOpts = verify.WithArtifactDigest(keypair.GetHashAlgorithm().String(), digest)
+			}
 		}
 
 		policy := verify.NewPolicy(artifactOpts, verify.WithoutIdentitiesUnsafe())
@@ -237,4 +244,57 @@ func Bundle(content Content, keypair Keypair, opts BundleOptions) (*protobundle.
 	}
 
 	return bundle, nil
+}
+
+func protoHashAlgoToHash(alg protocommon.HashAlgorithm) (crypto.Hash, error) {
+	switch alg {
+	case protocommon.HashAlgorithm_SHA2_256:
+		return crypto.SHA256, nil
+	case protocommon.HashAlgorithm_SHA2_384:
+		return crypto.SHA384, nil
+	case protocommon.HashAlgorithm_SHA2_512:
+		return crypto.SHA512, nil
+	default:
+		return crypto.Hash(0), fmt.Errorf("unsupported hash algorithm: %s", alg)
+	}
+}
+
+func signContent(ctx context.Context, content Content, keypair Keypair) (sig, digest, rawData []byte, err error) {
+	var r io.Reader
+	if streamingContent, ok := content.(StreamingContent); ok {
+		r, err = streamingContent.PreAuthEncodingReader()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	} else {
+		r = bytes.NewReader(content.PreAuthEncoding())
+	}
+
+	hashAlg := keypair.GetHashAlgorithm()
+	if digestKP, ok := keypair.(DigestKeypair); ok && hashAlg != protocommon.HashAlgorithm_HASH_ALGORITHM_UNSPECIFIED {
+		hf, err := protoHashAlgoToHash(hashAlg)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		hasher := hf.New()
+		if _, err := io.Copy(hasher, r); err != nil {
+			return nil, nil, nil, fmt.Errorf("hashing content: %w", err)
+		}
+		digest = hasher.Sum(nil)
+		sig, err = digestKP.SignDigest(ctx, digest)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return sig, digest, nil, nil
+	}
+
+	rawData, err = io.ReadAll(r)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("reading content: %w", err)
+	}
+	sig, digest, err = keypair.SignData(ctx, rawData)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return sig, digest, rawData, nil
 }

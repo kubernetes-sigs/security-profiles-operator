@@ -36,17 +36,66 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type PublicKeyCredential_Algorithm int32
+
+const (
+	PublicKeyCredential_ALGORITHM_UNSPECIFIED PublicKeyCredential_Algorithm = 0
+	// ML-DSA-44 raw 1,312-byte public key and 2,420-byte signature (FIPS 204).
+	PublicKeyCredential_ML_DSA_44 PublicKeyCredential_Algorithm = 6
+)
+
+// Enum value maps for PublicKeyCredential_Algorithm.
+var (
+	PublicKeyCredential_Algorithm_name = map[int32]string{
+		0: "ALGORITHM_UNSPECIFIED",
+		6: "ML_DSA_44",
+	}
+	PublicKeyCredential_Algorithm_value = map[string]int32{
+		"ALGORITHM_UNSPECIFIED": 0,
+		"ML_DSA_44":             6,
+	}
+)
+
+func (x PublicKeyCredential_Algorithm) Enum() *PublicKeyCredential_Algorithm {
+	p := new(PublicKeyCredential_Algorithm)
+	*p = x
+	return p
+}
+
+func (x PublicKeyCredential_Algorithm) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PublicKeyCredential_Algorithm) Descriptor() protoreflect.EnumDescriptor {
+	return file_rekor_v2_identity_proto_enumTypes[0].Descriptor()
+}
+
+func (PublicKeyCredential_Algorithm) Type() protoreflect.EnumType {
+	return &file_rekor_v2_identity_proto_enumTypes[0]
+}
+
+func (x PublicKeyCredential_Algorithm) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PublicKeyCredential_Algorithm.Descriptor instead.
+func (PublicKeyCredential_Algorithm) EnumDescriptor() ([]byte, []int) {
+	return file_rekor_v2_identity_proto_rawDescGZIP(), []int{0, 0}
+}
+
 type PublicKeyCredential struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The public key used to verify the signature.
-	// MUST be an Ed25519 public key (SPKI DER-encoded) or an ML-DSA-44 public key (SPKI DER-encoded).
+	// The raw public key bytes used to verify the signature, encoded as defined by algorithm
+	// (1,312-byte raw ML-DSA-44 public key per FIPS 204).
 	PublicKey []byte `protobuf:"bytes,1,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
-	// The signature computed over the specification identifier, checksum, and context strings,
-	// as defined by the c2sp.org/identity-transparency specification.
-	Signature []byte `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
+	// The signature algorithm and key/receipt encoding.
+	Algorithm PublicKeyCredential_Algorithm `protobuf:"varint,2,opt,name=algorithm,proto3,enum=dev.sigstore.rekor.v2.PublicKeyCredential_Algorithm" json:"algorithm,omitempty"`
+	// The raw signature computed over the specification identifier and leaf prefix,
+	// as defined by the c2sp.org/idleaf-tlog specification.
+	Signature []byte `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
 	// Optional context value to record alongside the message. Must be a SHA-256 digest.
-	// Must be signed as defined by the c2sp.org/identity-transparency specification.
-	Context       []byte `protobuf:"bytes,3,opt,name=context,proto3" json:"context,omitempty"`
+	// Must be signed as defined by the c2sp.org/idleaf-tlog specification.
+	Context       []byte `protobuf:"bytes,4,opt,name=context,proto3" json:"context,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -86,6 +135,13 @@ func (x *PublicKeyCredential) GetPublicKey() []byte {
 		return x.PublicKey
 	}
 	return nil
+}
+
+func (x *PublicKeyCredential) GetAlgorithm() PublicKeyCredential_Algorithm {
+	if x != nil {
+		return x.Algorithm
+	}
+	return PublicKeyCredential_ALGORITHM_UNSPECIFIED
 }
 
 func (x *PublicKeyCredential) GetSignature() []byte {
@@ -243,12 +299,16 @@ var File_rekor_v2_identity_proto protoreflect.FileDescriptor
 
 const file_rekor_v2_identity_proto_rawDesc = "" +
 	"\n" +
-	"\x17rekor/v2/identity.proto\x12\x15dev.sigstore.rekor.v2\x1a\x1fgoogle/api/field_behavior.proto\"v\n" +
+	"\x17rekor/v2/identity.proto\x12\x15dev.sigstore.rekor.v2\x1a\x1fgoogle/api/field_behavior.proto\"\x86\x02\n" +
 	"\x13PublicKeyCredential\x12\"\n" +
 	"\n" +
-	"public_key\x18\x01 \x01(\fB\x03\xe0A\x02R\tpublicKey\x12!\n" +
-	"\tsignature\x18\x02 \x01(\fB\x03\xe0A\x02R\tsignature\x12\x18\n" +
-	"\acontext\x18\x03 \x01(\fR\acontext\"+\n" +
+	"public_key\x18\x01 \x01(\fB\x03\xe0A\x02R\tpublicKey\x12W\n" +
+	"\talgorithm\x18\x02 \x01(\x0e24.dev.sigstore.rekor.v2.PublicKeyCredential.AlgorithmB\x03\xe0A\x02R\talgorithm\x12!\n" +
+	"\tsignature\x18\x03 \x01(\fB\x03\xe0A\x02R\tsignature\x12\x18\n" +
+	"\acontext\x18\x04 \x01(\fR\acontext\"5\n" +
+	"\tAlgorithm\x12\x19\n" +
+	"\x15ALGORITHM_UNSPECIFIED\x10\x00\x12\r\n" +
+	"\tML_DSA_44\x10\x06\"+\n" +
 	"\x0eOidcCredential\x12\x19\n" +
 	"\x05token\x18\x01 \x01(\tB\x03\xe0A\x02R\x05token\"\xcc\x01\n" +
 	"\x13IdentityRequestV001\x12K\n" +
@@ -272,20 +332,23 @@ func file_rekor_v2_identity_proto_rawDescGZIP() []byte {
 	return file_rekor_v2_identity_proto_rawDescData
 }
 
+var file_rekor_v2_identity_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_rekor_v2_identity_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_rekor_v2_identity_proto_goTypes = []any{
-	(*PublicKeyCredential)(nil), // 0: dev.sigstore.rekor.v2.PublicKeyCredential
-	(*OidcCredential)(nil),      // 1: dev.sigstore.rekor.v2.OidcCredential
-	(*IdentityRequestV001)(nil), // 2: dev.sigstore.rekor.v2.IdentityRequestV001
+	(PublicKeyCredential_Algorithm)(0), // 0: dev.sigstore.rekor.v2.PublicKeyCredential.Algorithm
+	(*PublicKeyCredential)(nil),        // 1: dev.sigstore.rekor.v2.PublicKeyCredential
+	(*OidcCredential)(nil),             // 2: dev.sigstore.rekor.v2.OidcCredential
+	(*IdentityRequestV001)(nil),        // 3: dev.sigstore.rekor.v2.IdentityRequestV001
 }
 var file_rekor_v2_identity_proto_depIdxs = []int32{
-	0, // 0: dev.sigstore.rekor.v2.IdentityRequestV001.public_key:type_name -> dev.sigstore.rekor.v2.PublicKeyCredential
-	1, // 1: dev.sigstore.rekor.v2.IdentityRequestV001.oidc:type_name -> dev.sigstore.rekor.v2.OidcCredential
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	0, // 0: dev.sigstore.rekor.v2.PublicKeyCredential.algorithm:type_name -> dev.sigstore.rekor.v2.PublicKeyCredential.Algorithm
+	1, // 1: dev.sigstore.rekor.v2.IdentityRequestV001.public_key:type_name -> dev.sigstore.rekor.v2.PublicKeyCredential
+	2, // 2: dev.sigstore.rekor.v2.IdentityRequestV001.oidc:type_name -> dev.sigstore.rekor.v2.OidcCredential
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_rekor_v2_identity_proto_init() }
@@ -302,13 +365,14 @@ func file_rekor_v2_identity_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rekor_v2_identity_proto_rawDesc), len(file_rekor_v2_identity_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_rekor_v2_identity_proto_goTypes,
 		DependencyIndexes: file_rekor_v2_identity_proto_depIdxs,
+		EnumInfos:         file_rekor_v2_identity_proto_enumTypes,
 		MessageInfos:      file_rekor_v2_identity_proto_msgTypes,
 	}.Build()
 	File_rekor_v2_identity_proto = out.File

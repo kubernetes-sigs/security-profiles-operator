@@ -43,7 +43,6 @@ var (
 	// AllowedIdentitySigningAlgorithms is the default set of supported signing
 	// algorithms for identity log entry signatures.
 	AllowedIdentitySigningAlgorithms = []v1.PublicKeyDetails{
-		v1.PublicKeyDetails_PKIX_ED25519,
 		v1.PublicKeyDetails_ML_DSA_44,
 	}
 )
