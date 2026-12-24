@@ -351,6 +351,12 @@ func TestUnionAppArmorSystem(t *testing.T) {
 			},
 		},
 		{
+			name:  "net sysctls",
+			left:  &apparmorprofileapi.AppArmorSystemRules{AllowNetSysctls: new(false)},
+			right: &apparmorprofileapi.AppArmorSystemRules{AllowNetSysctls: new(true)},
+			want:  &apparmorprofileapi.AppArmorSystemRules{AllowNetSysctls: new(true)},
+		},
+		{
 			name:  "both deny",
 			left:  &apparmorprofileapi.AppArmorSystemRules{AllowPivotRoot: new(false)},
 			right: &apparmorprofileapi.AppArmorSystemRules{AllowPivotRoot: new(false)},

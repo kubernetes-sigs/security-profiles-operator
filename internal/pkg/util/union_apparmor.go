@@ -88,9 +88,10 @@ func unionSystem(
 	r := ptr.Deref(right, apparmorprofileapi.AppArmorSystemRules{})
 
 	result := &apparmorprofileapi.AppArmorSystemRules{
-		AllowUserns:    unionBool(l.AllowUserns, r.AllowUserns),
-		AllowMount:     unionBool(l.AllowMount, r.AllowMount),
-		AllowPivotRoot: unionBool(l.AllowPivotRoot, r.AllowPivotRoot),
+		AllowUserns:     unionBool(l.AllowUserns, r.AllowUserns),
+		AllowMount:      unionBool(l.AllowMount, r.AllowMount),
+		AllowPivotRoot:  unionBool(l.AllowPivotRoot, r.AllowPivotRoot),
+		AllowNetSysctls: unionBool(l.AllowNetSysctls, r.AllowNetSysctls),
 	}
 
 	if *result == (apparmorprofileapi.AppArmorSystemRules{}) {

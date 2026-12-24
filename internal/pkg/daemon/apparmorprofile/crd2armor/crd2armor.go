@@ -98,8 +98,18 @@ profile {{.Name}} flags=({{.ProfileMode}},attach_disconnected,mediate_deleted) {
   # Add default deny for known information leak/priv esc paths
 {{ if not .ComplainMode }}
   deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
-  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/** w,
+  # deny write to files not in /proc/<number>/** or /proc/sys/**: the name of
+  # the subdir has one, two, three or more characters, and only sys and the
+  # names starting with 1-9 are left out. A character class matches a slash,
+  # unlike a glob, so every one excludes it.
+  deny @{PROC}/{[^1-9/],[^1-9/][^/],[^1-9s/][^/][^/],s[^y/][^/],sy[^s/],[^1-9/][^/][^/][^/]*}/** w,
+{{- if .Data.System.AllowNetSysctls}}
+  deny @{PROC}/sys/[^kn]** w,  # deny /proc/sys except /proc/sys/k* and /proc/sys/n*
+  deny @{PROC}/sys/n[^e]** w,  # deny /proc/sys/n* except /proc/sys/ne*
+  deny @{PROC}/sys/ne[^t]** w,  # deny /proc/sys/ne* except /proc/sys/net* (effectively /proc/sys/net)
+{{- else}}
   deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
+{{- end}}
   deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
   deny @{PROC}/sysrq-trigger rwklx,
   deny @{PROC}/mem rwklx,
@@ -145,6 +155,8 @@ type System struct {
 	AllowUserns    bool
 	AllowMount     bool
 	AllowPivotRoot bool
+	// AllowNetSysctls leaves /proc/sys/net out of the deny rules.
+	AllowNetSysctls bool
 }
 
 // SignalRule validated signal rule.
@@ -405,9 +417,10 @@ func newApparmorData(name string, abstract *apparmorprofileapi.AppArmorAbstract)
 
 	if abstract.System != nil {
 		data.System = System{
-			AllowUserns:    ptr.Deref(abstract.System.AllowUserns, false),
-			AllowMount:     ptr.Deref(abstract.System.AllowMount, false),
-			AllowPivotRoot: ptr.Deref(abstract.System.AllowPivotRoot, false),
+			AllowUserns:     ptr.Deref(abstract.System.AllowUserns, false),
+			AllowMount:      ptr.Deref(abstract.System.AllowMount, false),
+			AllowPivotRoot:  ptr.Deref(abstract.System.AllowPivotRoot, false),
+			AllowNetSysctls: ptr.Deref(abstract.System.AllowNetSysctls, false),
 		}
 	}
 

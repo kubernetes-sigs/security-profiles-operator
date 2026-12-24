@@ -218,6 +218,17 @@ type AppArmorSystemRules struct {
 	// allowPivotRoot allows changing the root file system with pivot_root.
 	// +optional
 	AllowPivotRoot *bool `json:"allowPivotRoot,omitempty"`
+	// allowNetSysctls leaves the network sysctls below /proc/sys/net out of
+	// the deny rules of the enforce mode, which deny writes to /proc/sys
+	// except to /proc/sys/kernel/shm*. Rootless container engines, like
+	// rootless Docker, write them to set up the network namespaces of their
+	// containers. The profile still has to allow the writes, for example with
+	// /proc/sys/net/** in filesystem.readWritePaths, and the container needs
+	// a writable /proc/sys, like with procMount: Unmasked. The sysctls belong
+	// to the network namespace of the container, which is the one of the node
+	// with hostNetwork: true.
+	// +optional
+	AllowNetSysctls *bool `json:"allowNetSysctls,omitempty"`
 }
 
 // AppArmorAbstract AppArmor profile which stores various allowed list for
