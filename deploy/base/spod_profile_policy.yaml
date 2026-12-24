@@ -101,7 +101,8 @@ spec:
       dyn(s.?abstract.?system.hasValue() ? [
       dyn(has(s.abstract.system.allowUserns) ? [s.abstract.system.allowUserns] : []),
       dyn(has(s.abstract.system.allowMount) ? [s.abstract.system.allowMount] : []),
-      dyn(has(s.abstract.system.allowPivotRoot) ? [s.abstract.system.allowPivotRoot] : [])] : [])] :
+      dyn(has(s.abstract.system.allowPivotRoot) ? [s.abstract.system.allowPivotRoot] : []),
+      dyn(has(s.abstract.system.allowNetSysctls) ? [s.abstract.system.allowNetSysctls] : [])] : [])] :
       request.kind.kind == 'SelinuxProfile' ? [
       dyn(s.?state.orValue('')),
       dyn(s.?mode.orValue('')),

@@ -444,9 +444,10 @@ func fullSpecs() map[string]map[string]any {
 					"peer":          "peer",
 				},
 				"system": map[string]any{
-					"allowUserns":    true,
-					"allowMount":     true,
-					"allowPivotRoot": true,
+					"allowUserns":     true,
+					"allowMount":      true,
+					"allowPivotRoot":  true,
+					"allowNetSysctls": true,
 				},
 				"signal": map[string]any{
 					"allowedAccess": []any{"receive"},

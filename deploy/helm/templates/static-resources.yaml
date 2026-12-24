@@ -1033,6 +1033,7 @@ spec:
       ? [ dyn(has(s.abstract.system.allowUserns) ? [s.abstract.system.allowUserns]
       : []), dyn(has(s.abstract.system.allowMount) ? [s.abstract.system.allowMount]
       : []), dyn(has(s.abstract.system.allowPivotRoot) ? [s.abstract.system.allowPivotRoot]
+      : []), dyn(has(s.abstract.system.allowNetSysctls) ? [s.abstract.system.allowNetSysctls]
       : [])] : [])] : request.kind.kind == ''SelinuxProfile'' ? [ dyn(s.?state.orValue('''')),
       dyn(s.?mode.orValue('''')), dyn(s.?inherit.orValue([]).size() > 0 ? s.inherit.map(i,
       [ dyn(i.?kind.orValue('''')), dyn(i.?name.orValue(''''))]) : [[dyn(''System''),

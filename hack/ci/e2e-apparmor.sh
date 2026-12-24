@@ -349,6 +349,7 @@ spec:
     system:
       allowMount: true
       allowPivotRoot: true
+      allowNetSysctls: true
 EOT
 
   check_apparmor_profile_loaded "$name" "$file"

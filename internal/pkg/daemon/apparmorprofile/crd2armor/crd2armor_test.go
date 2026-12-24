@@ -838,6 +838,23 @@ func TestGenerateProfileSystemRules(t *testing.T) {
 			want:    []string{"  pivot_root,"},
 			notWant: []string{"userns,", "mount,"},
 		},
+		{
+			name:    "net sysctls false",
+			system:  &apparmorprofileapi.AppArmorSystemRules{AllowNetSysctls: new(false)},
+			want:    []string{"\n  deny @{PROC}/sys/[^k]** w,"},
+			notWant: []string{"[^kn]", "/sys/n[^e]", "/sys/ne[^t]"},
+		},
+		{
+			name:   "net sysctls",
+			system: &apparmorprofileapi.AppArmorSystemRules{AllowNetSysctls: new(true)},
+			want: []string{
+				"\n  deny @{PROC}/sys/[^kn]** w,",
+				"\n  deny @{PROC}/sys/n[^e]** w,",
+				"\n  deny @{PROC}/sys/ne[^t]** w,",
+				"\n  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,",
+			},
+			notWant: []string{"/sys/[^k]**", "abi <abi/4.0>"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

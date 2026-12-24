@@ -243,6 +243,18 @@ spec:
                         description: allowMount allows mounting, remounting and unmounting
                           file systems.
                         type: boolean
+                      allowNetSysctls:
+                        description: |-
+                          allowNetSysctls leaves the network sysctls below /proc/sys/net out of
+                          the deny rules of the enforce mode, which deny writes to /proc/sys
+                          except to /proc/sys/kernel/shm*. Rootless container engines, like
+                          rootless Docker, write them to set up the network namespaces of their
+                          containers. The profile still has to allow the writes, for example with
+                          /proc/sys/net/** in filesystem.readWritePaths, and the container needs
+                          a writable /proc/sys, like with procMount: Unmasked. The sysctls belong
+                          to the network namespace of the container, which is the one of the node
+                          with hostNetwork: true.
+                        type: boolean
                       allowPivotRoot:
                         description: allowPivotRoot allows changing the root file
                           system with pivot_root.
@@ -5390,6 +5402,7 @@ spec:
       ? [ dyn(has(s.abstract.system.allowUserns) ? [s.abstract.system.allowUserns]
       : []), dyn(has(s.abstract.system.allowMount) ? [s.abstract.system.allowMount]
       : []), dyn(has(s.abstract.system.allowPivotRoot) ? [s.abstract.system.allowPivotRoot]
+      : []), dyn(has(s.abstract.system.allowNetSysctls) ? [s.abstract.system.allowNetSysctls]
       : [])] : [])] : request.kind.kind == ''SelinuxProfile'' ? [ dyn(s.?state.orValue('''')),
       dyn(s.?mode.orValue('''')), dyn(s.?inherit.orValue([]).size() > 0 ? s.inherit.map(i,
       [ dyn(i.?kind.orValue('''')), dyn(i.?name.orValue(''''))]) : [[dyn(''System''),

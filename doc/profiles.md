@@ -1115,6 +1115,7 @@ translates into an AppArmor policy. Its fields are:
 | `system.allowUserns`                            | Allows creating user namespaces (`userns,`). Hosts which restrict unprivileged user namespaces, like Ubuntu 24.04 and newer, need it for confined processes. The profile then starts with `abi <abi/4.0>,`, see the notes below. |
 | `system.allowMount`                             | Allows `mount`, `remount` and `umount`. Unlike the `sys_rawio` capability, it does not allow running `fsck`. |
 | `system.allowPivotRoot`                         | Allows `pivot_root`. |
+| `system.allowNetSysctls`                        | Leaves the network sysctls below `/proc/sys/net` out of the deny rules of the `Enforce` mode, see below. Rootless container engines, like rootless Docker, write them to set up the network namespaces of their containers. |
 
 The paths are absolute and may use the AppArmor globs `*`, `**` and `?` as well
 as variables like `@{pid}`. Apart from variables, they may only contain
@@ -1131,6 +1132,13 @@ directories and `/proc/sys`, to `/proc/sys` apart from
 `/proc/sysrq-trigger`, `/proc/mem`, `/proc/kmem`, `/proc/kcore` and
 `/sys/firmware/efi/efivars`. These deny rules win over `readWritePaths` and
 `writeOnlyPaths` entries for the same files.
+
+With `system.allowNetSysctls`, the deny rules leave out `/proc/sys/net` as
+well. The policy still has to allow the writes, for example with
+`/proc/sys/net/**` in `readWritePaths`, and the container needs a writable
+`/proc/sys`, like with `procMount: Unmasked`. The sysctls belong to the network
+namespace of the container, which is the one of the node for a pod with
+`hostNetwork: true`.
 
 The deny rules of `readOnlyPaths` and `writeOnlyPaths` win over every rule
 which allows the same files as well. With `readOnlyPaths: [/etc/**]` and
