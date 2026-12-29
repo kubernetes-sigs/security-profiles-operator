@@ -67,6 +67,11 @@ type bpfProcesses interface {
 	GetCmdLineAndRequestUID(pid int) (cmdLine string, args []string, requestUID string, err error)
 }
 
+// bpfRetryDelays defines progressive delays for BPF cache retries, ported
+// from https://github.com/kubernetes-sigs/security-profiles-operator/pull/3052
+// (OCPBUGS-62269).
+var bpfRetryDelays = []time.Duration{0, 10 * time.Millisecond, 50 * time.Millisecond}
+
 type JsonEnricher struct {
 	impl
 	logger          logr.Logger
@@ -552,6 +557,78 @@ func (e *JsonEnricher) fetchProcessInfo(
 	return processInfo
 }
 
+// retryBpfLookup retries fetching cmdLine and requestUID from the BPF cache
+// with progressive delays, in case processEbpf's single attempt ran before the
+// ring buffer poller had processed the event.
+func (e *JsonEnricher) retryBpfLookup(logBucket *types.LogBucket) {
+	if e.bpfProcessCache == nil || logBucket.BpfFound {
+		return
+	}
+
+	needCmdLine := logBucket.ProcessInfo.CmdLine == ""
+	needRequest := logBucket.ProcessInfo.ExecRequestId == nil
+
+	if !needCmdLine && !needRequest {
+		return
+	}
+
+	for attempt := 0; attempt < len(bpfRetryDelays) && (needCmdLine || needRequest); attempt++ {
+		if attempt > 0 {
+			time.Sleep(bpfRetryDelays[attempt])
+		}
+
+		cmdLine, args, envRequestUID, err := e.bpfProcessCache.GetCmdLineAndRequestUID(logBucket.ProcessInfo.Pid)
+		if err != nil {
+			continue
+		}
+
+		logBucket.BpfFound = true
+
+		if needCmdLine {
+			logBucket.ProcessInfo.CmdLine = cmdLine
+			needCmdLine = false
+		}
+
+		if needRequest {
+			reqId, ok := execRequestUID(args, func() (string, bool) {
+				return envRequestUID, envRequestUID != ""
+			})
+			if ok {
+				logBucket.ProcessInfo.ExecRequestId = &reqId
+				needRequest = false
+			}
+		}
+	}
+}
+
+// retryContainerInfo retries fetching the container info with progressive
+// delays if it's still missing by dispatch time: the container ID/info
+// caches may not have caught up with a very short-lived process yet.
+func (e *JsonEnricher) retryContainerInfo(logBucket *types.LogBucket) {
+	if logBucket.ContainerInfo != nil || logBucket.ProcessInfo.Pid == 0 {
+		return
+	}
+
+	for attempt := 0; attempt < len(bpfRetryDelays) && logBucket.ContainerInfo == nil; attempt++ {
+		if attempt > 0 {
+			time.Sleep(bpfRetryDelays[attempt])
+		}
+
+		info, containerID, noContainer := e.fetchContainerInfo(logBucket.ProcessInfo.Pid, time.Now())
+		if noContainer {
+			return
+		}
+
+		if containerID != "" {
+			logBucket.ContainerID = containerID
+		}
+
+		if info != nil {
+			logBucket.ContainerInfo = info
+		}
+	}
+}
+
 func (e *JsonEnricher) dispatchSeccompLine(
 	logBucket *types.LogBucket, nodeName string,
 ) {
@@ -562,6 +639,9 @@ func (e *JsonEnricher) dispatchSeccompLine(
 
 		return
 	}
+
+	e.retryBpfLookup(logBucket)
+	e.retryContainerInfo(logBucket)
 
 	// The names are sorted, so that buckets with the same syscalls emit the
 	// same record, and never null, which consumers expecting a list would
