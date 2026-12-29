@@ -29,6 +29,10 @@ data:
           "subArchitectures": [
             "SCMP_ARCH_S390"
           ]
+        },
+        {
+          "architecture": "SCMP_ARCH_RISCV64",
+          "subArchitectures": []
         }
       ],
       "syscalls": [
@@ -210,6 +214,10 @@ data:
           "subArchitectures": [
             "SCMP_ARCH_S390"
           ]
+        },
+        {
+          "architecture": "SCMP_ARCH_RISCV64",
+          "subArchitectures": []
         }
       ],
       "syscalls": [
@@ -272,6 +280,7 @@ data:
             "readlinkat",
             "renameat",
             "renameat2",
+            "riscv_hwprobe",
             "rseq",
             "rt_sigaction",
             "rt_sigprocmask",
