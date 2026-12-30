@@ -63,7 +63,7 @@ jobs:
             echo "buildtags=$buildtags"
             echo "cgo-ldflags=$cgo_ldflags"
           } >>"$GITHUB_OUTPUT"
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: go
           build-mode: manual
@@ -73,4 +73,4 @@ jobs:
           BUILDTAGS: ${{ steps.build-settings.outputs.buildtags }}
           CGO_LDFLAGS: ${{ steps.build-settings.outputs.cgo-ldflags }}
         run: go build -tags "$BUILDTAGS" ./...
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
